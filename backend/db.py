@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS alertas(
     tipo TEXT NOT NULL, nivel_pct REAL, ts TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS vaciados(
     id INTEGER PRIMARY KEY AUTOINCREMENT, basurero_id INTEGER NOT NULL,
-    ts TEXT NOT NULL);
+    ts TEXT NOT NULL, chat_id INTEGER,
+    origen TEXT NOT NULL DEFAULT 'automatico');
 """
 
 
@@ -45,6 +46,16 @@ class BaseDatos:
         self._lock = threading.Lock()
         with self._lock:
             self._con.executescript(ESQUEMA)
+            # Migración: bases creadas antes de existir chat_id.
+            cols = [f[1] for f in self._con.execute("PRAGMA table_info(vaciados)")]
+            if "chat_id" not in cols:
+                self._con.execute("ALTER TABLE vaciados ADD COLUMN chat_id INTEGER")
+            if "origen" not in cols:
+                self._con.execute("ALTER TABLE vaciados ADD COLUMN origen TEXT"
+                                  " NOT NULL DEFAULT 'automatico'")
+                # Los vaciados viejos con chat_id los confirmó una persona.
+                self._con.execute("UPDATE vaciados SET origen='manual'"
+                                  " WHERE chat_id IS NOT NULL")
             self._con.commit()
 
     def _ejecutar(self, sql, params=(), commit=False):
@@ -96,9 +107,29 @@ class BaseDatos:
             "INSERT INTO alertas(basurero_id, tipo, nivel_pct, ts)"
             " VALUES (?,?,?,?)", (bid, tipo, nivel_pct, ts), commit=True)
 
-    def registrar_vaciado(self, bid, ts):
-        self._ejecutar("INSERT INTO vaciados(basurero_id, ts) VALUES (?,?)",
-                       (bid, ts), commit=True)
+    def registrar_vaciado(self, bid, ts, chat_id=None, origen="automatico"):
+        """origen: 'manual' (botón; chat_id = quién confirmó) o 'automatico'
+        (detectado por la caída de nivel)."""
+        if origen not in ("manual", "automatico"):
+            raise ValueError(origen)
+        self._ejecutar(
+            "INSERT INTO vaciados(basurero_id, ts, chat_id, origen)"
+            " VALUES (?,?,?,?)", (bid, ts, chat_id, origen), commit=True)
+
+    def ultimo_vaciado_ts(self, bid: int) -> str | None:
+        f = self._ejecutar(
+            "SELECT ts FROM vaciados WHERE basurero_id=? ORDER BY id DESC LIMIT 1",
+            (bid,))
+        return f[0][0] if f else None
+
+    def ultimas_lecturas(self) -> list[tuple[Basurero, float | None, str | None]]:
+        """(basurero, último nivel, ts) de cada basurero; None si nunca reportó."""
+        filas = self._ejecutar(
+            "SELECT b.id, b.nombre, b.lat, b.lon, b.altura_cm, l.nivel_pct, l.ts"
+            " FROM basureros b LEFT JOIN lecturas l"
+            " ON l.id = (SELECT MAX(id) FROM lecturas WHERE basurero_id=b.id)"
+            " ORDER BY b.id")
+        return [(Basurero(*f[:5]), f[5], f[6]) for f in filas]
 
     def contar(self, tabla: str) -> int:
         if tabla not in ("basureros", "lecturas", "alertas", "vaciados"):

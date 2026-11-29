@@ -32,13 +32,15 @@ class MotorAlertas:
     def __init__(self, db, notificador, reloj=ahora_utc,
                  repetir_rojo=timedelta(minutes=60),
                  limite_silencio=timedelta(minutes=30),
-                 fallas_max=3):
+                 fallas_max=3,
+                 ventana_vaciado=timedelta(minutes=5)):
         self.db = db
         self.notificador = notificador
         self.reloj = reloj
         self.repetir_rojo = repetir_rojo
         self.limite_silencio = limite_silencio
         self.fallas_max = fallas_max
+        self.ventana_vaciado = ventana_vaciado
         self._lock = threading.Lock()
         self._est: dict[int, _Estado] = {}
         # Línea base: un basurero que nunca reporta se detecta 30 min tras el arranque.
@@ -75,9 +77,17 @@ class MotorAlertas:
             st.falla_avisada = False
 
             if estados.es_vaciado(st.nivel_previo, lectura.nivel_pct):
-                self.db.registrar_vaciado(basurero.id, ahora.isoformat())
-                log.info("Vaciado detectado en basurero %s (%.1f -> %.1f)",
-                         basurero.id, st.nivel_previo, lectura.nivel_pct)
+                # Misma ventana de 5 min que el botón: no se duplica el registro,
+                # pero los avisos sí se reinician (la caída de nivel es real).
+                if self._vaciado_reciente(basurero.id, ahora):
+                    log.info("Vaciado automático de basurero %s omitido: ya hay "
+                             "uno en los últimos %s", basurero.id,
+                             self.ventana_vaciado)
+                else:
+                    self.db.registrar_vaciado(basurero.id, ahora.isoformat(),
+                                              origen="automatico")
+                    log.info("Vaciado detectado en basurero %s (%.1f -> %.1f)",
+                             basurero.id, st.nivel_previo, lectura.nivel_pct)
                 st.amarillo_avisado = False
                 st.ultimo_rojo = None
             st.nivel_previo = lectura.nivel_pct
@@ -98,6 +108,39 @@ class MotorAlertas:
                     self._emitir(basurero, ROJO, lectura.nivel_pct, lectura.ts)
                     emitidas.append(ROJO)
         return emitidas
+
+    # ---- vaciados ----
+    def _vaciado_reciente(self, bid: int, ahora: datetime) -> bool:
+        """¿Hay un vaciado (manual o automático) dentro de la ventana? Sin lock."""
+        ultimo = self.db.ultimo_vaciado_ts(bid)
+        if ultimo is None:
+            return False
+        try:
+            return ahora - datetime.fromisoformat(ultimo) < self.ventana_vaciado
+        except ValueError:
+            return False  # ts ilegible: no bloquea el registro
+
+    def hay_vaciado_reciente(self, basurero) -> bool:
+        with self._lock:
+            return self._vaciado_reciente(basurero.id, self.reloj())
+
+    # ---- recolección confirmada a mano (botón de Telegram) ----
+    def registrar_recoleccion(self, basurero, chat_id) -> bool:
+        """Registra el vaciado manual y reinicia los avisos del basurero.
+        Devuelve False (sin insertar nada) si ya hay un vaciado, manual o
+        automático, en los últimos 5 minutos. Se pone nivel_previo en None para
+        que la siguiente lectura (ya vacío) no cuente como otro vaciado."""
+        with self._lock:
+            ahora = self.reloj()
+            if self._vaciado_reciente(basurero.id, ahora):
+                return False
+            st = self._st(basurero.id)
+            self.db.registrar_vaciado(basurero.id, ahora.isoformat(), chat_id,
+                                      origen="manual")
+            st.amarillo_avisado = False
+            st.ultimo_rojo = None
+            st.nivel_previo = None
+            return True
 
     # ---- lecturas inválidas ----
     def lectura_invalida(self, basurero) -> list[str]:

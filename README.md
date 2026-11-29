@@ -26,6 +26,16 @@ python -m simulador.simulador --falla       # el basurero 1 envía lecturas inv�
 python -m simulador.simulador --silencio 2  # el basurero 2 deja de reportar
 ```
 
+## Bot de Telegram
+
+`TELEGRAM_CHAT_ID` admite uno o varios chats separados por coma (ej. `123456,-100987654`).
+Son los chats que reciben las alertas y los únicos a los que el bot responde.
+El bot usa long polling (se activa solo si hay token y chat).
+
+- Alerta roja: botón **✅ Recolectado** → registra el vaciado (con el `chat_id`) y reinicia los avisos.
+- `/estado`: último nivel y estado de cada basurero.
+- `/criticos`: basureros en rojo, de mayor a menor nivel.
+
 ## Pruebas
 
 ```powershell

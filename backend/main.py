@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 
 from backend import validacion
 from backend.alertas import MotorAlertas
+from backend.bot import Bot
 from backend.db import BaseDatos
 from backend.telegram import Telegram
 
@@ -69,6 +70,10 @@ def main():
     detener = threading.Event()
     threading.Thread(target=_hilo_silencio, args=(motor, detener),
                      daemon=True).start()
+    if tg.configurado:
+        threading.Thread(target=Bot(tg, db, motor).correr, args=(detener,),
+                         daemon=True).start()
+        log.info("Bot de Telegram activo (long polling)")
 
     cliente = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
 
