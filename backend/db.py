@@ -1,0 +1,106 @@
+"""Acceso a SQLite. Una sola conexión compartida protegida por un lock
+(el callback MQTT y el hilo de revisión la usan a la vez)."""
+import sqlite3
+import threading
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Basurero:
+    id: int
+    nombre: str
+    lat: float
+    lon: float
+    altura_cm: float
+
+
+# Coordenadas aproximadas de puntos reales de Tegucigalpa.
+BASUREROS_EJEMPLO = [
+    Basurero(1, "Parque Central (Catedral)", 14.10180, -87.20650, 100.0),
+    Basurero(2, "UNAH Ciudad Universitaria", 14.08470, -87.16480, 120.0),
+    Basurero(3, "Parque La Leona", 14.10120, -87.19450, 80.0),
+]
+
+ESQUEMA = """
+CREATE TABLE IF NOT EXISTS basureros(
+    id INTEGER PRIMARY KEY, nombre TEXT NOT NULL,
+    lat REAL NOT NULL, lon REAL NOT NULL, altura_cm REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS lecturas(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, basurero_id INTEGER NOT NULL,
+    nivel_pct REAL NOT NULL, distancia_cm REAL NOT NULL,
+    bateria_v REAL NOT NULL, ts TEXT NOT NULL,
+    UNIQUE(basurero_id, ts));
+CREATE TABLE IF NOT EXISTS alertas(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, basurero_id INTEGER NOT NULL,
+    tipo TEXT NOT NULL, nivel_pct REAL, ts TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS vaciados(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, basurero_id INTEGER NOT NULL,
+    ts TEXT NOT NULL);
+"""
+
+
+class BaseDatos:
+    def __init__(self, ruta: str = ":memory:"):
+        self._con = sqlite3.connect(ruta, check_same_thread=False)
+        self._lock = threading.Lock()
+        with self._lock:
+            self._con.executescript(ESQUEMA)
+            self._con.commit()
+
+    def _ejecutar(self, sql, params=(), commit=False):
+        with self._lock:
+            filas = self._con.execute(sql, params).fetchall()
+            if commit:
+                self._con.commit()
+            return filas
+
+    def sembrar(self):
+        """Inserta los basureros de ejemplo si la tabla está vacía."""
+        if self._ejecutar("SELECT COUNT(*) FROM basureros")[0][0]:
+            return
+        with self._lock:
+            self._con.executemany(
+                "INSERT INTO basureros VALUES (?,?,?,?,?)",
+                [(b.id, b.nombre, b.lat, b.lon, b.altura_cm)
+                 for b in BASUREROS_EJEMPLO])
+            self._con.commit()
+
+    def listar_basureros(self) -> list[Basurero]:
+        return [Basurero(*f) for f in self._ejecutar(
+            "SELECT id, nombre, lat, lon, altura_cm FROM basureros ORDER BY id")]
+
+    def obtener_basurero(self, bid: int) -> Basurero | None:
+        f = self._ejecutar(
+            "SELECT id, nombre, lat, lon, altura_cm FROM basureros WHERE id=?",
+            (bid,))
+        return Basurero(*f[0]) if f else None
+
+    def existe_lectura(self, bid: int, ts: str) -> bool:
+        return bool(self._ejecutar(
+            "SELECT 1 FROM lecturas WHERE basurero_id=? AND ts=?", (bid, ts)))
+
+    def guardar_lectura(self, bid, nivel_pct, distancia_cm, bateria_v, ts):
+        self._ejecutar(
+            "INSERT INTO lecturas(basurero_id, nivel_pct, distancia_cm,"
+            " bateria_v, ts) VALUES (?,?,?,?,?)",
+            (bid, nivel_pct, distancia_cm, bateria_v, ts), commit=True)
+
+    def ultimo_nivel(self, bid: int) -> float | None:
+        f = self._ejecutar(
+            "SELECT nivel_pct FROM lecturas WHERE basurero_id=?"
+            " ORDER BY id DESC LIMIT 1", (bid,))
+        return f[0][0] if f else None
+
+    def registrar_alerta(self, bid, tipo, nivel_pct, ts):
+        self._ejecutar(
+            "INSERT INTO alertas(basurero_id, tipo, nivel_pct, ts)"
+            " VALUES (?,?,?,?)", (bid, tipo, nivel_pct, ts), commit=True)
+
+    def registrar_vaciado(self, bid, ts):
+        self._ejecutar("INSERT INTO vaciados(basurero_id, ts) VALUES (?,?)",
+                       (bid, ts), commit=True)
+
+    def contar(self, tabla: str) -> int:
+        if tabla not in ("basureros", "lecturas", "alertas", "vaciados"):
+            raise ValueError(tabla)
+        return self._ejecutar(f"SELECT COUNT(*) FROM {tabla}")[0][0]
