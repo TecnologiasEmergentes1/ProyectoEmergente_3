@@ -1,7 +1,10 @@
 """Lógica de alertas. El reloj y el notificador se inyectan, así que se puede
 probar sin MQTT, sin Telegram y sin esperar tiempo real."""
+import json
 import logging
 import threading
+from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -24,6 +27,36 @@ def ahora_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def topico_recoleccion(basurero_id: int) -> str:
+    return f"ciudadlimpia/basurero/{basurero_id}/recoleccion"
+
+
+def topico_cancelacion(basurero_id: int) -> str:
+    return f"ciudadlimpia/basurero/{basurero_id}/cancelacion"
+
+
+def _payload_orden(asignacion, ts: datetime) -> str:
+    return json.dumps({
+        "id": asignacion.basurero_id, "asignacion_id": asignacion.id,
+        "ts": ts.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+
+
+def texto_transcurrido(segundos: float) -> str:
+    """'25 segundos', '12 minutos' o '2 horas y 5 minutos'."""
+    def contar(n, unidad):
+        return f"{n} {unidad}" if n == 1 else f"{n} {unidad}s"
+
+    total = int(segundos)
+    if total < 60:
+        return contar(total, "segundo")
+    horas, minutos = divmod(total // 60, 60)
+    if not horas:
+        return contar(minutos, "minuto")
+    if not minutos:
+        return contar(horas, "hora")
+    return f"{contar(horas, 'hora')} y {contar(minutos, 'minuto')}"
+
+
 @dataclass
 class _Estado:
     nivel_previo: float | None = None
@@ -41,7 +74,9 @@ class MotorAlertas:
                  limite_silencio=timedelta(minutes=30),
                  fallas_max=3,
                  ventana_vaciado=timedelta(minutes=5),
-                 plazo_recordatorio=timedelta(minutes=60)):
+                 plazo_recordatorio=timedelta(minutes=60),
+                 publicar=None):
+        """publicar(topico, payload, retain): salida MQTT; no debe bloquear."""
         self.db = db
         self.notificador = notificador
         self.reloj = reloj
@@ -50,7 +85,9 @@ class MotorAlertas:
         self.fallas_max = fallas_max
         self.ventana_vaciado = ventana_vaciado
         self.plazo_recordatorio = plazo_recordatorio
+        self.publicar = publicar
         self._lock = threading.Lock()
+        self._salida: deque = deque()  # mensajes de Telegram por enviar
         self._est: dict[int, _Estado] = {}
         # Línea base: un basurero que nunca reporta se detecta 30 min tras el arranque.
         arranque = reloj()
@@ -64,27 +101,65 @@ class MotorAlertas:
                                      ultimo_reporte=self.reloj())
         return self._est[bid]
 
+    @contextmanager
+    def _bloqueo(self):
+        """Lock del motor. Los mensajes encolados dentro se envían al soltarlo:
+        Telegram puede tardar segundos y no debe frenar a los botones."""
+        try:
+            with self._lock:
+                yield
+        finally:
+            self._vaciar_salida()
+
+    def _vaciar_salida(self):
+        while True:
+            with self._lock:
+                if not self._salida:
+                    return
+                envio, args = self._salida.popleft()
+            try:
+                envio(*args)
+            except Exception:
+                log.exception("Falló el notificador; se continúa")
+
     def _emitir(self, basurero, tipo, nivel_pct, ts_aviso: str):
         self.db.registrar_alerta(basurero.id, tipo, nivel_pct,
                                  self.reloj().isoformat())
         log.info("Alerta %s basurero %s nivel=%s", tipo, basurero.id, nivel_pct)
-        try:
-            self.notificador.enviar_alerta(basurero, tipo, nivel_pct, ts_aviso)
-        except Exception:
-            log.exception("Falló el notificador; se continúa")
+        self._salida.append((self.notificador.enviar_alerta,
+                             (basurero, tipo, nivel_pct, ts_aviso)))
 
     def _avisar(self, texto: str):
         log.info("Aviso: %s", texto)
+        self._salida.append((self.notificador.enviar_aviso, (texto,)))
+
+    # ---- MQTT ----
+    def _publicar(self, topico: str, payload: str, retain: bool):
+        if self.publicar is None:
+            return
         try:
-            self.notificador.enviar_aviso(texto)
+            self.publicar(topico, payload, retain)
         except Exception:
-            log.exception("Falló el notificador; se continúa")
+            log.exception("No se pudo publicar en %s", topico)
+
+    def _sincronizar_orden(self, bid: int):
+        """Deja retenido en el broker lo que dice la BD: la orden pendiente, o
+        vacío (que borra el retenido). Sin lock."""
+        a = self.db.asignacion_pendiente(bid)
+        payload = ("" if a is None else
+                   _payload_orden(a, datetime.fromisoformat(a.ts_asignado)))
+        self._publicar(topico_recoleccion(bid), payload, True)
+
+    def sincronizar_orden(self, bid: int):
+        # Bajo el lock: un vaciado simultáneo no puede dejar retenida una orden vieja.
+        with self._lock:
+            self._sincronizar_orden(bid)
 
     # ---- lecturas válidas ----
     def procesar_lectura(self, basurero, lectura) -> list[str]:
         """Procesa una lectura ya validada y guardada. Devuelve tipos emitidos."""
         emitidas: list[str] = []
-        with self._lock:
+        with self._bloqueo():
             ahora = self.reloj()
             st = self._st(basurero.id)
             st.ultimo_reporte = ahora
@@ -92,7 +167,11 @@ class MotorAlertas:
             st.invalidas = 0
             st.falla_avisada = False
 
-            if estados.es_vaciado(st.nivel_previo, lectura.nivel_pct):
+            vacio_con_orden = (
+                lectura.nivel_pct <= estados.NIVEL_VACIO
+                and self.db.asignacion_pendiente(basurero.id) is not None)
+            if (vacio_con_orden
+                    or estados.es_vaciado(st.nivel_previo, lectura.nivel_pct)):
                 self._vaciado_por_sensor(basurero, ahora, st.nivel_previo,
                                          lectura.nivel_pct)
                 # Los avisos se reinician aunque el registro se omita: la caída
@@ -149,22 +228,23 @@ class MotorAlertas:
             self.db.completar_asignacion(pendiente.id, ahora.isoformat(), vaciado_id)
         return pendiente
 
-    def _vaciado_por_sensor(self, basurero, ahora, antes: float, despues: float):
+    def _vaciado_por_sensor(self, basurero, ahora, antes, despues: float):
         asignacion = self._registrar_vaciado(basurero.id, ahora, "automatico")
         if asignacion is False:
             log.info("Vaciado automático de basurero %s omitido: ya hay uno en los "
                      "últimos %s", basurero.id, self.ventana_vaciado)
             return
-        detalle = (f"Basurero {basurero.nombre} (#{basurero.id}), "
-                   f"de {antes:.0f} % a {despues:.0f} %")
+        cambio = (f"a {despues:.0f} %" if antes is None
+                  else f"de {antes:.0f} % a {despues:.0f} %")
+        detalle = f"Basurero {basurero.nombre} (#{basurero.id}), {cambio}"
         if asignacion is None:
             self._avisar(f"⚠️ Vaciado detectado sin asignación previa: {detalle}")
             return
+        self._sincronizar_orden(basurero.id)  # borra la orden retenida
         desde = datetime.fromisoformat(asignacion.ts_asignado)
-        minutos = int((ahora - desde).total_seconds() // 60)
-        unidad = "minuto" if minutos == 1 else "minutos"
         self._avisar(f"✅ Vaciado confirmado por el sensor: {detalle}, "
-                     f"{minutos} {unidad} después de la asignación")
+                     f"{texto_transcurrido((ahora - desde).total_seconds())} "
+                     "después de la asignación")
 
     def _rojo_ya_atendido(self, bid: int) -> bool:
         """Con una asignación pendiente la alerta roja no se repite. Se consulta
@@ -190,6 +270,22 @@ class MotorAlertas:
                                      asignado_por, chat_id)
             return CREADA, self.db.asignacion_pendiente(basurero.id), nivel
 
+    def cancelar_recoleccion(self, basurero):
+        """Marca 'cancelada' la asignación pendiente y la devuelve (o None).
+        Solo toca la BD; después hay que llamar a publicar_cancelacion."""
+        with self._lock:
+            pendiente = self.db.asignacion_pendiente(basurero.id)
+            if pendiente is not None:
+                self.db.cancelar_asignacion(pendiente.id)
+            return pendiente
+
+    def publicar_cancelacion(self, asignacion):
+        """Avisa la cancelación (sin retener) y borra la orden retenida."""
+        with self._lock:
+            self._publicar(topico_cancelacion(asignacion.basurero_id),
+                           _payload_orden(asignacion, self.reloj()), False)
+            self._sincronizar_orden(asignacion.basurero_id)
+
     # ---- confirmación manual (solo con el sensor en falla) ----
     def confirmar_vaciado_manual(self, basurero, chat_id) -> str:
         """CONFIRMADO, YA_REGISTRADO o SIN_FALLA. Se pone nivel_previo en None
@@ -211,7 +307,7 @@ class MotorAlertas:
         """Un único recordatorio por asignación pasado el plazo, si el basurero
         sigue en amarillo o rojo. Devuelve los ids de basurero recordados."""
         recordados = []
-        with self._lock:
+        with self._bloqueo():
             ahora = self.reloj()
             for a in self.db.asignaciones_pendientes():
                 desde = datetime.fromisoformat(a.ts_asignado)
@@ -234,7 +330,7 @@ class MotorAlertas:
     # ---- lecturas inválidas ----
     def lectura_invalida(self, basurero) -> list[str]:
         """Cuenta una lectura inválida; a la 3ª seguida, alerta técnica (una vez)."""
-        with self._lock:
+        with self._bloqueo():
             st = self._st(basurero.id)
             st.invalidas += 1
             if st.invalidas >= self.fallas_max and not st.falla_avisada:
@@ -246,7 +342,7 @@ class MotorAlertas:
     # ---- silencio ----
     def revisar_silencio(self) -> list[tuple[int, str]]:
         emitidas = []
-        with self._lock:
+        with self._bloqueo():
             ahora = self.reloj()
             for b in self.db.listar_basureros():
                 st = self._st(b.id)

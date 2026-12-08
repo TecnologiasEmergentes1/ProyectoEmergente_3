@@ -3,6 +3,7 @@ import json
 import logging
 import random
 import sqlite3
+from datetime import timedelta
 
 import pytest
 
@@ -51,14 +52,16 @@ def tg(sesion):
 
 
 @pytest.fixture
-def publicados():
-    return []
+def publicados(motor):
+    """(tópico, JSON o None si va vacío, retain) de cada publicación MQTT."""
+    salida = []
+    motor.publicar = lambda t, p, r: salida.append((t, json.loads(p) if p else None, r))
+    return salida
 
 
 @pytest.fixture
 def bot(tg, db, motor, publicados):
-    return Bot(tg, db, motor,
-               publicar=lambda t, p: publicados.append((t, json.loads(p))))
+    return Bot(tg, db, motor)
 
 
 def msg(texto, chat=ALERTAS):
@@ -76,7 +79,8 @@ def boton(accion="enviar", bid=1, chat=ALERTAS, quien="Ana", texto=TEXTO_ALERTA)
 
 def leer_nivel(motor, db, nivel, bid=1):
     """Como el servidor: guarda la lectura y la pasa al motor."""
-    ts = motor.reloj().isoformat() + f"#{db.contar('lecturas')}"
+    # único por lectura (los microsegundos) y con formato ISO válido
+    ts = (motor.reloj() + timedelta(microseconds=db.contar("lecturas"))).isoformat()
     db.guardar_lectura(bid, nivel, 100 - nivel, 3.9, ts)
     motor.procesar_lectura(db.obtener_basurero(bid), lectura(nivel, bid))
 
@@ -138,13 +142,15 @@ def test_publica_la_orden_por_mqtt(bot, motor, db, publicados):
     leer_nivel(motor, db, 92)
     bot.procesar_update(boton())
     assert publicados == [("ciudadlimpia/basurero/1/recoleccion",
-                           {"id": 1, "asignacion_id": 1, "ts": "2026-11-28T12:00:00Z"})]
+                           {"id": 1, "asignacion_id": 1, "ts": "2026-11-28T12:00:00Z"},
+                           True)]
 
 
 def test_si_mqtt_falla_el_aviso_sale_igual(tg, db, motor, sesion):
     def roto(*_):
         raise RuntimeError("broker caído")
-    Bot(tg, db, motor, publicar=roto).procesar_update(boton())
+    motor.publicar = roto
+    Bot(tg, db, motor).procesar_update(boton())
     assert len(sesion.de("sendMessage")) == 1 and db.contar("asignaciones") == 1
 
 
@@ -348,8 +354,9 @@ def test_chat_extraño_recibe_una_sola_respuesta_y_deja_warning(bot, db, sesion,
         bot.procesar_update(msg("hola", chat=EXTRAÑO))
         bot.procesar_update(boton(chat=EXTRAÑO))
         bot.procesar_update(boton("manual", chat=EXTRAÑO))
-    assert sesion.llamadas == [("sendMessage", {
-        "chat_id": EXTRAÑO, "text": "No tenés acceso a este bot"})]
+    assert sesion.de("sendMessage") == [
+        {"chat_id": EXTRAÑO, "text": "No tenés acceso a este bot"}]
+    assert sesion.textos("answerCallbackQuery") == ["", ""]
     avisos = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(avisos) == 4 and all(str(EXTRAÑO) in a for a in avisos)
     assert db.contar("asignaciones") == 0 and db.contar("vaciados") == 0
@@ -358,7 +365,8 @@ def test_chat_extraño_recibe_una_sola_respuesta_y_deja_warning(bot, db, sesion,
 def test_pulsacion_de_chat_extraño_se_responde_en_el_boton(bot, db, sesion):
     bot.procesar_update(boton(chat=EXTRAÑO))
     bot.procesar_update(boton(chat=EXTRAÑO))
-    assert sesion.textos("answerCallbackQuery") == ["No tenés acceso a este bot"]
+    # la segunda se contesta sin texto, para que el botón no quede cargando
+    assert sesion.textos("answerCallbackQuery") == ["No tenés acceso a este bot", ""]
     assert db.contar("asignaciones") == 0
 
 
@@ -443,7 +451,7 @@ def test_al_llegar_a_100_se_queda_lleno():
 def test_la_orden_vacia_tras_la_espera_del_camion(rapido, minimo, maximo):
     sim, reloj = simulacion(rapido=rapido)
     sim.niveles[1] = 100.0
-    espera = sim.recibir_orden("ciudadlimpia/basurero/1/recoleccion")
+    espera = sim.recibir_orden("ciudadlimpia/basurero/1/recoleccion", b"{}")
     assert minimo <= espera <= maximo
     reloj.t = espera - 0.1
     assert sim.avanzar(1) == 100
@@ -454,10 +462,10 @@ def test_la_orden_vacia_tras_la_espera_del_camion(rapido, minimo, maximo):
 
 def test_ordenes_repetidas_o_desconocidas_se_ignoran():
     sim, _ = simulacion()
-    assert sim.recibir_orden("ciudadlimpia/basurero/1/recoleccion") is not None
-    assert sim.recibir_orden("ciudadlimpia/basurero/1/recoleccion") is None
-    assert sim.recibir_orden("ciudadlimpia/basurero/99/recoleccion") is None
-    assert sim.recibir_orden("ciudadlimpia/basurero/2/nivel") is None
+    assert sim.recibir_orden("ciudadlimpia/basurero/1/recoleccion", b"{}") is not None
+    assert sim.recibir_orden("ciudadlimpia/basurero/1/recoleccion", b"{}") is None
+    assert sim.recibir_orden("ciudadlimpia/basurero/99/recoleccion", b"{}") is None
+    assert sim.recibir_orden("ciudadlimpia/basurero/2/nivel", b"{}") is None
 
 
 def test_auto_vaciar_conserva_el_comportamiento_viejo():

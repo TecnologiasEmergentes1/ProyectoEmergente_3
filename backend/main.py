@@ -10,12 +10,14 @@ from dotenv import load_dotenv
 from backend import validacion
 from backend.alertas import MotorAlertas
 from backend.bot import Bot
+from backend.cola import ColaSalida
 from backend.db import BaseDatos
 from backend.telegram import Telegram
 
 log = logging.getLogger("main")
 TOPICO = "ciudadlimpia/basurero/+/nivel"
 INTERVALO_REVISION_S = 60
+PLAZO_CIERRE_S = 5
 
 
 def procesar_mensaje(topico: str, payload: bytes, db: BaseDatos,
@@ -62,18 +64,20 @@ def main():
     puerto = int(os.getenv("MQTT_PORT", "1883"))
     db = BaseDatos(os.getenv("DB_PATH", "ciudadlimpia.db"))
     db.sembrar()
+    cola = ColaSalida().iniciar()
     tg = Telegram(os.getenv("TELEGRAM_TOKEN", ""), os.getenv("TELEGRAM_CHAT_ID", ""),
-                  cuadrilla_chat_id=os.getenv("TELEGRAM_CUADRILLA_CHAT_ID", ""))
+                  cuadrilla_chat_id=os.getenv("TELEGRAM_CUADRILLA_CHAT_ID", ""),
+                  cola=cola)
     if not tg.configurado:
         log.warning("TELEGRAM_TOKEN/TELEGRAM_CHAT_ID vacíos: las alertas solo "
                     "se mostrarán en consola")
-    motor = MotorAlertas(db, tg)
-
     cliente = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
 
-    def publicar(topico: str, payload: str):
+    def publicar(topico: str, payload: str, retain: bool):
         # QoS 1: si el broker está caído, paho la envía al reconectar.
-        cliente.publish(topico, payload, qos=1)
+        cliente.publish(topico, payload, qos=1, retain=retain)
+
+    motor = MotorAlertas(db, tg, publicar=publicar)
 
     def on_connect(c, _u, _f, rc, _p=None):
         if rc == 0:
@@ -98,7 +102,7 @@ def main():
     threading.Thread(target=_hilo_revision, args=(motor, detener),
                      daemon=True).start()
     if tg.configurado:
-        bot = Bot(tg, db, motor, publicar=publicar)
+        bot = Bot(tg, db, motor)
         threading.Thread(target=bot.correr, args=(detener,), daemon=True).start()
         log.info("Bot de Telegram activo (long polling)")
     try:
@@ -107,6 +111,7 @@ def main():
         log.info("Detenido")
     finally:
         detener.set()
+        cola.cerrar(PLAZO_CIERRE_S)  # que salgan los mensajes pendientes
 
 
 if __name__ == "__main__":

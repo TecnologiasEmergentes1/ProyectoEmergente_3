@@ -16,7 +16,9 @@ from backend.db import BASUREROS_EJEMPLO
 NIVELES_INICIALES = {1: 20.0, 2: 45.0, 3: 60.0}
 TICKS_LLENO_ANTES_DE_VACIAR = 3  # solo con --auto-vaciar
 TOPICO_ORDENES = "ciudadlimpia/basurero/+/recoleccion"
+TOPICO_CANCELACIONES = "ciudadlimpia/basurero/+/cancelacion"
 _TOPICO_ORDEN = re.compile(r"^ciudadlimpia/basurero/(\d+)/recoleccion$")
+_TOPICO_CANCELACION = re.compile(r"^ciudadlimpia/basurero/(\d+)/cancelacion$")
 ESPERA_CAMION_S = (10, 30)
 ESPERA_CAMION_RAPIDO_S = (3, 8)
 NIVEL_VACIADO = (0, 8)
@@ -61,22 +63,29 @@ class Simulacion:
         self.llenos = {bid: 0 for bid in self.niveles}
         self.camiones: dict[int, float] = {}  # id -> momento en que llega
 
-    def recibir_orden(self, topico_orden: str) -> float | None:
+    def recibir_orden(self, topico_orden: str, payload: bytes) -> float | None:
         """Devuelve los segundos que tardará el camión, o None si se ignora
-        (tema o basurero desconocido, o ya hay un camión en camino)."""
+        (mensaje vacío, que solo borra el retenido; tema o basurero desconocido;
+        o ya hay un camión en camino)."""
         m = _TOPICO_ORDEN.match(topico_orden)
         bid = int(m.group(1)) if m else None
-        if bid not in self.niveles or bid in self.camiones:
+        if not payload or bid not in self.niveles or bid in self.camiones:
             return None
         espera = self.azar.uniform(
             *(ESPERA_CAMION_RAPIDO_S if self.rapido else ESPERA_CAMION_S))
         self.camiones[bid] = self.reloj() + espera
         return espera
 
+    def cancelar(self, topico_cancelacion: str) -> bool:
+        """True si había un camión en camino y se da la vuelta."""
+        m = _TOPICO_CANCELACION.match(topico_cancelacion)
+        return bool(m) and self.camiones.pop(int(m.group(1)), None) is not None
+
     def avanzar(self, bid: int) -> float:
         """Nivel del basurero en esta ronda."""
-        if bid in self.camiones and self.reloj() >= self.camiones[bid]:
-            del self.camiones[bid]
+        llegada = self.camiones.get(bid)
+        if llegada is not None and self.reloj() >= llegada:
+            self.camiones.pop(bid, None)  # otro hilo pudo cancelarlo
             self.niveles[bid] = self.azar.uniform(*NIVEL_VACIADO)
             self.llenos[bid] = 0
             return self.niveles[bid]
@@ -116,10 +125,13 @@ def main():
 
     def on_connect(c, _u, _f, rc, _p=None):
         if rc == 0:
-            c.subscribe(TOPICO_ORDENES, qos=1)
+            c.subscribe([(TOPICO_ORDENES, 1), (TOPICO_CANCELACIONES, 1)])
 
     def on_message(_c, _u, msg):
-        espera = sim.recibir_orden(msg.topic)
+        if sim.cancelar(msg.topic):
+            print(f"  cancelación en {msg.topic}: el camión se da la vuelta")
+            return
+        espera = sim.recibir_orden(msg.topic, msg.payload)
         if espera is not None:
             print(f"  orden recibida en {msg.topic}: el camión llega en {espera:.0f} s")
 

@@ -1,30 +1,33 @@
 """Bot interactivo de Telegram por long polling: botones "Enviar a recolectar" y
-"Confirmar vaciado manual", y comandos. Solo atiende a los chats autorizados."""
+"Confirmar vaciado manual", rutas (/ruta) y comandos. Solo atiende a los chats autorizados."""
 import json
 import logging
 import threading
 from datetime import datetime, timezone
 
-from backend import alertas, estados
-from backend.telegram import (ACCION_ENVIAR, ACCION_MANUAL, ACCION_VIEJA,
-                              hora_corta, hora_local)
+from backend import agente, alertas, estados
+from backend.telegram import (ACCION_APROBAR, ACCION_ENVIAR, ACCION_MANUAL,
+                              ACCION_RECHAZAR, ACCION_VIEJA, hora_corta,
+                              hora_local, teclado_ruta)
 
 log = logging.getLogger("bot")
 
 _ICONO = {estados.VERDE: "🟢", estados.AMARILLO: "🟡", estados.ROJO: "🔴"}
 
 SIN_ACCESO = "No tenés acceso a este bot"
+SIN_RUTA = "No hay basureros que necesiten recolección"
+ERROR_RUTA = ("😕 No pude armar la ruta en este momento. Probá de nuevo en un rato; "
+              "mientras tanto, /criticos muestra los basureros llenos.")
+MAX_RESUMEN = 1000
 COMANDOS = [
     ("estado", "Último nivel de cada basurero"),
     ("criticos", "Basureros en rojo"),
     ("pendientes", "Recolecciones pendientes"),
+    ("cancelar", "Cancelar una recolección: /cancelar <id_basurero>"),
+    ("ruta", "Proponer una ruta de recolección"),
     ("ayuda", "Cómo usar el bot"),
     ("start", "Iniciar el bot"),
 ]
-
-
-def topico_recoleccion(basurero_id: int) -> str:
-    return f"ciudadlimpia/basurero/{basurero_id}/recoleccion"
 
 
 def _duracion(segundos: float) -> str:
@@ -33,10 +36,8 @@ def _duracion(segundos: float) -> str:
 
 
 class Bot:
-    def __init__(self, tg, db, motor, esperas=(5, 10, 20, 30), publicar=None):
-        """publicar(topico, payload): envía por MQTT la orden de recolección."""
+    def __init__(self, tg, db, motor, esperas=(5, 10, 20, 30)):
         self.tg, self.db, self.motor = tg, db, motor
-        self.publicar = publicar
         self._rechazados: set = set()  # chats a los que ya se les respondió
         self.esperas = esperas  # segundos entre reintentos; el último se mantiene
         self._offset: int | None = None
@@ -96,17 +97,18 @@ class Bot:
             self._mensaje(upd["message"])
 
     def _rechazar(self, chat_id, callback_id=None) -> None:
-        """Chat sin permiso: WARNING siempre, respuesta solo la primera vez."""
-        if chat_id is None:
-            return
-        log.warning("Acceso denegado al chat_id %s", chat_id)
-        if chat_id in self._rechazados:
-            return
-        self._rechazados.add(chat_id)
-        if callback_id is None:
-            self.tg.enviar_texto(chat_id, SIN_ACCESO)
-        else:
-            self.tg.responder_callback(callback_id, SIN_ACCESO)
+        """Chat sin permiso: WARNING siempre, respuesta solo la primera vez (las
+        pulsaciones siguientes se contestan sin texto)."""
+        texto = ""
+        if chat_id is not None:
+            log.warning("Acceso denegado al chat_id %s", chat_id)
+            if chat_id not in self._rechazados:
+                self._rechazados.add(chat_id)
+                texto = SIN_ACCESO
+        if callback_id is not None:
+            self.tg.responder_callback(callback_id, texto)
+        elif texto:
+            self.tg.enviar_texto(chat_id, texto)
 
     def _mensaje(self, msg: dict) -> None:
         chat_id = msg.get("chat", {}).get("id")
@@ -116,7 +118,14 @@ class Bot:
         texto = (msg.get("text") or "").strip()
         if not texto.startswith("/"):
             return
-        comando = texto.split()[0].split("@")[0].lower()  # "/estado@MiBot" -> "/estado"
+        comando, *args = texto.split()
+        comando = comando.split("@")[0].lower()  # "/estado@MiBot" -> "/estado"
+        if comando == "/ruta":
+            self._proponer_ruta(chat_id)
+            return
+        if comando == "/cancelar":
+            self._cancelar(chat_id, args, msg)
+            return
         respuestas = {
             "/estado": self.texto_estado, "/criticos": self.texto_criticos,
             "/pendientes": self.texto_pendientes, "/ayuda": self.texto_ayuda,
@@ -124,31 +133,160 @@ class Bot:
         if comando in respuestas:
             self.tg.enviar_texto(chat_id, respuestas[comando]())
 
-    def _callback(self, cb: dict) -> None:
-        msg = cb.get("message") or {}
-        chat_id = msg.get("chat", {}).get("id")
-        if not self.tg.autorizado(chat_id):
-            self._rechazar(chat_id, cb.get("id"))
-            return
-        accion, _, resto = (cb.get("data") or "").partition(":")
-        if accion not in (ACCION_ENVIAR, ACCION_MANUAL, ACCION_VIEJA):
-            return
+    def _cancelar(self, chat_id, args: list[str], msg: dict) -> None:
         try:
-            bid = int(resto)
+            [bid] = [int(a.lstrip("#")) for a in args]
         except ValueError:
+            self.tg.enviar_texto(chat_id, "Uso: /cancelar <id_basurero>")
             return
         basurero = self.db.obtener_basurero(bid)
         if basurero is None:
-            self.tg.responder_callback(cb["id"], "Basurero desconocido")
+            self.tg.enviar_texto(chat_id, f"No existe el basurero #{bid}")
             return
+        asignacion = self.motor.cancelar_recoleccion(basurero)
+        nombre = f"{basurero.nombre} (#{basurero.id})"
+        if asignacion is None:
+            self.tg.enviar_texto(
+                chat_id, f"No hay una recolección pendiente para {nombre}")
+            return
+        self.motor.publicar_cancelacion(asignacion)
+        quien = (msg.get("from") or {}).get("first_name") or "un usuario"
+        hora = hora_corta(datetime.fromisoformat(asignacion.ts_asignado))
+        # A alertas y cuadrilla: quien iba en camino tiene que enterarse.
+        self.tg.enviar_aviso(f"❌ Recolección cancelada por {quien}: Basurero "
+                             f"{nombre}, enviada a las {hora}")
+
+    # ---- rutas ----
+    def _datos_para_ruta(self) -> list[dict]:
+        """Entrada de agente.proponer_ruta (el formato está en su docstring)."""
+        ahora = self.motor.reloj()
+        datos = []
+        for b, nivel, _ts in self.db.ultimas_lecturas():
+            minutos = 0
+            desde = self.db.inicio_racha(b.id, estados.UMBRAL_ROJO)
+            if desde is not None:
+                inicio = datetime.fromisoformat(desde)
+                if inicio.tzinfo is None:
+                    inicio = inicio.replace(tzinfo=timezone.utc)
+                minutos = max(0, int((ahora - inicio).total_seconds() // 60))
+            datos.append({
+                "id": b.id, "nombre": b.nombre, "lat": b.lat, "lon": b.lon,
+                "nivel_pct": nivel, "bateria_v": self.db.ultima_bateria(b.id),
+                "minutos_en_rojo": minutos,
+                "pendiente": self.db.asignacion_pendiente(b.id) is not None})
+        return datos
+
+    def _proponer_ruta(self, chat_id) -> None:
+        try:
+            datos = self._datos_para_ruta()
+            propuesta = agente.proponer_ruta(datos)
+            orden, resumen = propuesta["orden"], propuesta["resumen"]
+            por_id = {d["id"]: d for d in datos}
+            if not (isinstance(orden, list) and isinstance(resumen, str)
+                    and all(type(i) is int and i in por_id for i in orden)
+                    and len(set(orden)) == len(orden)):
+                raise ValueError(f"propuesta con formato inválido: {propuesta!r}")
+        except Exception:
+            log.exception("proponer_ruta falló")
+            self.tg.enviar_texto(chat_id, ERROR_RUTA)
+            return
+        if not orden:
+            self.tg.enviar_texto(chat_id, SIN_RUTA)
+            return
+        resumen = resumen[:MAX_RESUMEN]
+        ruta_id = self.db.crear_ruta(self.motor.reloj().isoformat(), orden,
+                                     resumen, chat_id)
+        lineas = [f"🗺️ Ruta propuesta #{ruta_id}"]
+        for n, bid in enumerate(orden, 1):
+            d = por_id[bid]
+            nivel = ("sin lecturas" if d["nivel_pct"] is None
+                     else f"{d['nivel_pct']:.1f}%")
+            lineas.append(f"{n}. {d['nombre']} (#{bid})\n"
+                          f"   Nivel: {nivel}\n"
+                          f"   Ubicación: {d['lat']:.5f}, {d['lon']:.5f}")
+        lineas += ["", resumen]
+        self.tg.enviar_con_botones(chat_id, "\n".join(lineas), teclado_ruta(ruta_id))
+
+    def _decidir_ruta(self, callback_id, msg, ruta_id, aprobar, quien) -> None:
+        ahora = self.motor.reloj()
+        estado = "aprobada" if aprobar else "rechazada"
+        if not self.db.decidir_ruta(ruta_id, estado, quien, ahora.isoformat()):
+            ruta = self.db.obtener_ruta(ruta_id)
+            if ruta is None:
+                self.tg.responder_callback(callback_id, "Ruta desconocida")
+                return
+            self.tg.responder_callback(
+                callback_id, f"Esta ruta ya fue {ruta.estado} por {ruta.decidido_por}")
+            self._quitar_boton(msg)
+            return
+        self.tg.responder_callback(callback_id, f"Ruta {estado}")
+        hora = hora_corta(ahora)
+        if not aprobar:
+            self._agregar_linea(msg, f"\n❌ Rechazada por {quien} a las {hora}")
+            return
+        self._enviar_ruta(msg, self.db.obtener_ruta(ruta_id), quien, hora)
+
+    def _enviar_ruta(self, msg, ruta, quien, hora) -> None:
+        """Mismo flujo que "Enviar a recolectar", basurero por basurero."""
+        enviados, omitidos = [], []
+        for bid in json.loads(ruta.orden_json):
+            basurero = self.db.obtener_basurero(bid)
+            if basurero is None:
+                continue
+            resultado, _asignacion, nivel = self.motor.asignar_recoleccion(
+                basurero, quien, msg["chat"]["id"])
+            if resultado == alertas.CREADA:
+                self.motor.sincronizar_orden(bid)
+                enviados.append((basurero, nivel))
+            elif resultado == alertas.YA_PENDIENTE:
+                omitidos.append((basurero, "ya tenía una recolección pendiente"))
+            else:
+                omitidos.append((basurero, f"ya está en {nivel:.0f} %"))
+        lineas = [f"\n✅ Aprobada por {quien} a las {hora}"]
+        if enviados:
+            lineas.append("Enviados: " + ", ".join(
+                f"{n}. {b.nombre} (#{b.id})" for n, (b, _) in enumerate(enviados, 1)))
+        else:
+            lineas.append("No se envió ningún basurero")
+        lineas += [f"Omitido: {b.nombre} (#{b.id}), {motivo}" for b, motivo in omitidos]
+        self._agregar_linea(msg, "\n".join(lineas))
+        for n, (basurero, nivel) in enumerate(enviados, 1):
+            self.tg.enviar_orden(basurero, nivel, quien, f"{n} de {len(enviados)}")
+
+    # Cada pulsación: consulta rápida a la BD, answerCallbackQuery y, recién
+    # después, ediciones, MQTT y avisos.
+    def _callback(self, cb: dict) -> None:
+        callback_id = cb.get("id")
+        msg = cb.get("message") or {}
+        chat_id = msg.get("chat", {}).get("id")
+        if not self.tg.autorizado(chat_id):
+            self._rechazar(chat_id, callback_id)
+            return
+        accion, _, resto = (cb.get("data") or "").partition(":")
+        try:
+            numero = int(resto)  # id de basurero, o de ruta
+        except ValueError:
+            numero = None
         quien = (cb.get("from") or {}).get("first_name") or "un usuario"
+        if accion in (ACCION_APROBAR, ACCION_RECHAZAR) and numero is not None:
+            self._decidir_ruta(callback_id, msg, numero,
+                               accion == ACCION_APROBAR, quien)
+            return
+        bid = numero
+        if accion not in (ACCION_ENVIAR, ACCION_MANUAL, ACCION_VIEJA) or bid is None:
+            self.tg.responder_callback(callback_id, "")
+            return
+        basurero = self.db.obtener_basurero(bid)
+        if basurero is None:
+            self.tg.responder_callback(callback_id, "Basurero desconocido")
+            return
         if accion == ACCION_ENVIAR:
-            self._enviar_a_recolectar(cb["id"], msg, basurero, quien)
+            self._enviar_a_recolectar(callback_id, msg, basurero, quien)
         elif accion == ACCION_MANUAL:
-            self._confirmar_manual(cb["id"], msg, basurero, quien)
+            self._confirmar_manual(callback_id, msg, basurero, quien)
         else:
             self.tg.responder_callback(
-                cb["id"], "Este botón ya no se usa: el sensor confirma el vaciado")
+                callback_id, "Este botón ya no se usa: el sensor confirma el vaciado")
             self._quitar_boton(msg)
 
     def _enviar_a_recolectar(self, callback_id, msg, basurero, quien) -> None:
@@ -159,28 +297,16 @@ class Bot:
                 callback_id, f"No hace falta: el basurero está en {nivel:.0f} %")
             self._quitar_boton(msg)
             return
-        asignado = datetime.fromisoformat(asignacion.ts_asignado)
+        hora = hora_corta(datetime.fromisoformat(asignacion.ts_asignado))
         if resultado == alertas.YA_PENDIENTE:
             self.tg.responder_callback(
-                callback_id, f"Ya fue enviado a recolectar a las {hora_corta(asignado)}")
+                callback_id, f"Ya fue enviado a recolectar a las {hora}")
             self._quitar_boton(msg)
             return
         self.tg.responder_callback(callback_id, "Enviado a recolectar 🚛")
-        self._agregar_linea(
-            msg, f"🚛 Enviado a recolectar por {quien} a las {hora_corta(asignado)}")
-        self._publicar_orden(basurero.id, asignacion.id, asignado)
+        self.motor.sincronizar_orden(basurero.id)
+        self._agregar_linea(msg, f"🚛 Enviado a recolectar por {quien} a las {hora}")
         self.tg.enviar_orden(basurero, nivel, quien)
-
-    def _publicar_orden(self, basurero_id, asignacion_id, ts: datetime) -> None:
-        if self.publicar is None:
-            return
-        payload = json.dumps({
-            "id": basurero_id, "asignacion_id": asignacion_id,
-            "ts": ts.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
-        try:
-            self.publicar(topico_recoleccion(basurero_id), payload)
-        except Exception:
-            log.exception("No se pudo publicar la orden del basurero %s", basurero_id)
 
     def _confirmar_manual(self, callback_id, msg, basurero, quien) -> None:
         resultado = self.motor.confirmar_vaciado_manual(basurero, msg["chat"]["id"])
@@ -194,6 +320,7 @@ class Bot:
             self._quitar_boton(msg)
             return
         self.tg.responder_callback(callback_id, "Vaciado registrado ✅")
+        self.motor.sincronizar_orden(basurero.id)  # borra la orden retenida
         hora = hora_corta(self.motor.reloj())
         self._agregar_linea(
             msg, f"✅ Vaciado confirmado manualmente por {quien} a las {hora}")

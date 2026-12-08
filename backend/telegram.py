@@ -1,9 +1,15 @@
 """Cliente de la Bot API de Telegram (requests directo).
-Nunca lanza excepciones hacia afuera: si falla, registra el error y sigue."""
+Nunca lanza excepciones hacia afuera: si falla, registra el error y sigue.
+Con una ColaSalida, los mensajes y ediciones se encolan en vez de enviarse en el
+hilo que llama."""
+import json
 import logging
 from datetime import datetime, timedelta, timezone
+from functools import partial
 
 import requests
+
+from backend.cola import ErrorRed, LimiteTasa
 
 log = logging.getLogger("telegram")
 
@@ -11,6 +17,9 @@ HONDURAS = timezone(timedelta(hours=-6), "America/Tegucigalpa")
 # Acciones de los botones (callback_data = "accion:id_basurero")
 ACCION_ENVIAR, ACCION_MANUAL = "enviar", "manual"
 ACCION_VIEJA = "recolectado"  # botón anterior, aún visible en mensajes ya enviados
+
+# Decisión de una ruta (callback_data = "accion:id_ruta")
+ACCION_APROBAR, ACCION_RECHAZAR = "aprobar", "rechazar"
 
 # Resultado de quitar_botones
 BOTON_QUITADO, BOTON_AUSENTE, BOTON_ERROR = "quitado", "ausente", "error"
@@ -70,13 +79,27 @@ def teclado(tipo: str, basurero_id: int) -> dict | None:
         "text": texto, "callback_data": f"{accion}:{basurero_id}"}]]}
 
 
+def _retry_after(respuesta) -> float:
+    try:
+        return float(json.loads(respuesta.text)["parameters"]["retry_after"])
+    except Exception:
+        return 1.0
+
+
+def teclado_ruta(ruta_id: int) -> dict:
+    return {"inline_keyboard": [[
+        {"text": "✅ Aprobar y enviar",
+         "callback_data": f"{ACCION_APROBAR}:{ruta_id}"},
+        {"text": "❌ Rechazar", "callback_data": f"{ACCION_RECHAZAR}:{ruta_id}"}]]}
+
+
 def _parsear_chats(valor: str) -> list[str]:
     return [c.strip() for c in (valor or "").split(",") if c.strip()]
 
 
 class Telegram:
     def __init__(self, token: str, chat_id: str, sesion=requests, timeout: float = 10,
-                 cuadrilla_chat_id: str = ""):
+                 cuadrilla_chat_id: str = "", cola=None):
         """chat_id: uno o varios separados por coma; reciben las alertas.
         cuadrilla_chat_id: reciben las órdenes de recolección (si está vacío,
         van a chat_id). El bot solo atiende a los chats de estas dos listas."""
@@ -85,6 +108,7 @@ class Telegram:
         self.cuadrilla_ids = _parsear_chats(cuadrilla_chat_id) or self.chat_ids
         self.sesion = sesion
         self.timeout = timeout
+        self.cola = cola  # None: todo se envía en el momento
 
     @property
     def configurado(self) -> bool:
@@ -95,13 +119,15 @@ class Telegram:
 
     def _llamar(self, metodo: str, datos: dict, timeout: float | None = None,
                 ignorar_400: str | None = None, aviso_400: str | None = None,
-                log_fallos: bool = True):
+                log_fallos: bool = True, reintentable: bool = False):
         """POST a la Bot API. Devuelve el campo 'result' o None si falló.
         ignorar_400: texto que, si aparece en una respuesta 400, se trata como
         éxito silencioso (p. ej. "message is not modified").
         aviso_400: texto que, si aparece en una respuesta 400, se registra como
         WARNING (no ERROR) y la llamada devuelve None sin lanzar nada.
-        log_fallos=False: el llamador se encarga de registrar el fallo."""
+        log_fallos=False: el llamador se encarga de registrar el fallo.
+        reintentable=True: ante un 429 lanza LimiteTasa y ante un fallo de red o
+        un 5xx lanza ErrorRed, para que la cola reintente."""
         url = f"https://api.telegram.org/bot{self.token}/{metodo}"
         try:
             r = self.sesion.post(url, json=datos, timeout=timeout or self.timeout)
@@ -114,6 +140,10 @@ class Telegram:
                         and aviso_400 in texto.lower()):
                     log.warning("Telegram %s: %s", metodo, aviso_400)
                     return None
+                if reintentable and r.status_code == 429:
+                    raise LimiteTasa(_retry_after(r))
+                if reintentable and r.status_code >= 500:
+                    raise ErrorRed(f"{metodo} respondió {r.status_code}")
                 if log_fallos:
                     log.error("Telegram %s respondió %s: %s", metodo,
                               r.status_code, texto[:200])
@@ -123,11 +153,25 @@ class Telegram:
             except Exception:  # 200 sin JSON válido: el envío se da por bueno
                 return True
             return cuerpo.get("result", True) if isinstance(cuerpo, dict) else True
+        except (LimiteTasa, ErrorRed):
+            raise
         except Exception as e:  # red caída, timeout, JSON roto...
             # Solo el tipo de error: el mensaje de requests incluye la URL con el token.
+            if reintentable:
+                raise ErrorRed(f"{metodo}: {type(e).__name__}") from None
             if log_fallos:
                 log.error("Telegram %s falló: %s", metodo, type(e).__name__)
             return None
+
+    def _enviar(self, *llamadas, ignorar_400: str | None = None) -> list:
+        """llamadas: (metodo, datos). Con cola se encolan juntas y se dan por
+        buenas; sin cola se envían ya y devuelve el resultado de cada una."""
+        if self.cola is None:
+            return [self._llamar(m, d, ignorar_400=ignorar_400) for m, d in llamadas]
+        self.cola.encolar(*[
+            partial(self._llamar, m, d, ignorar_400=ignorar_400, reintentable=True)
+            for m, d in llamadas])
+        return [True] * len(llamadas)
 
     # ---- alertas ----
     def enviar_alerta(self, basurero, tipo, nivel_pct, ts) -> bool:
@@ -144,18 +188,20 @@ class Telegram:
             datos = {"chat_id": chat, "text": texto}
             if botones:
                 datos["reply_markup"] = botones
-            ok = self._llamar("sendMessage", datos) is not None
-            ok_loc = self._llamar("sendLocation", {
-                "chat_id": chat, "latitude": basurero.lat,
-                "longitude": basurero.lon}) is not None
-            todo_ok = todo_ok and ok and ok_loc
+            resultados = self._enviar(
+                ("sendMessage", datos),
+                ("sendLocation", {"chat_id": chat, "latitude": basurero.lat,
+                                  "longitude": basurero.lon}))
+            todo_ok = todo_ok and None not in resultados
         return todo_ok
 
-    def enviar_orden(self, basurero, nivel_pct: float | None, asignado_por: str) -> bool:
-        """Aviso a la cuadrilla con el basurero, su nivel y la ubicación."""
+    def enviar_orden(self, basurero, nivel_pct: float | None, asignado_por: str,
+                     parada: str = "") -> bool:
+        """Aviso a la cuadrilla con el basurero, su nivel y la ubicación.
+        parada: p. ej. "1 de 3" cuando la orden es parte de una ruta."""
         nivel = "sin lecturas" if nivel_pct is None else f"{nivel_pct:.1f}%"
         texto = "\n".join([
-            "🚛 Orden de recolección",
+            "🚛 Orden de recolección" + (f" · parada {parada}" if parada else ""),
             f"Basurero: {basurero.nombre} (#{basurero.id})",
             f"Nivel: {nivel}",
             f"Ubicación: {basurero.lat:.5f}, {basurero.lon:.5f}",
@@ -178,7 +224,12 @@ class Telegram:
 
     # ---- bot interactivo ----
     def enviar_texto(self, chat_id, texto: str) -> bool:
-        return self._llamar("sendMessage", {"chat_id": chat_id, "text": texto}) is not None
+        datos = {"chat_id": chat_id, "text": texto}
+        return self._enviar(("sendMessage", datos))[0] is not None
+
+    def enviar_con_botones(self, chat_id, texto: str, botones: dict) -> bool:
+        datos = {"chat_id": chat_id, "text": texto, "reply_markup": botones}
+        return self._enviar(("sendMessage", datos))[0] is not None
 
     def responder_callback(self, callback_id: str, texto: str) -> bool:
         # "query is too old" (la pulsación caducó) es un WARNING, no un error.
@@ -188,10 +239,10 @@ class Telegram:
 
     def quitar_botones(self, chat_id, message_id) -> str:
         """BOTON_QUITADO, BOTON_AUSENTE (ya no había botón: 400 'message is not
-        modified', silencioso) o BOTON_ERROR."""
-        res = self._llamar("editMessageReplyMarkup", {
+        modified', silencioso) o BOTON_ERROR. Con cola, BOTON_QUITADO al encolar."""
+        [res] = self._enviar(("editMessageReplyMarkup", {
             "chat_id": chat_id, "message_id": message_id,
-            "reply_markup": {"inline_keyboard": []}},
+            "reply_markup": {"inline_keyboard": []}}),
             ignorar_400="message is not modified")
         if res is _IGNORADO:
             return BOTON_AUSENTE
@@ -199,9 +250,9 @@ class Telegram:
 
     def editar_texto(self, chat_id, message_id, texto: str) -> bool:
         """Cambia el texto del mensaje (sin reply_markup, así que no hay botón)."""
-        return self._llamar("editMessageText", {
-            "chat_id": chat_id, "message_id": message_id, "text": texto},
-            ignorar_400="message is not modified") is not None
+        datos = {"chat_id": chat_id, "message_id": message_id, "text": texto}
+        return self._enviar(("editMessageText", datos),
+                            ignorar_400="message is not modified")[0] is not None
 
     def obtener_updates(self, offset: int | None, espera_s: int = 30) -> list | None:
         """Long polling. Devuelve la lista de updates, o None si hubo error."""

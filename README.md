@@ -45,9 +45,22 @@ esas dos variables. Usa long polling (se activa solo si hay token y `TELEGRAM_CH
    completa la asignación.
 3. Con una asignación pendiente la alerta roja no se repite; a los 60 minutos, si sigue en
    amarillo o rojo, se envía un único recordatorio.
+   Con una asignación pendiente, un nivel de 15 % o menos también cuenta como vaciado.
 4. Solo si el sensor está en falla, la alerta trae **Confirmar vaciado manual**.
 
-Comandos: `/estado`, `/criticos` (rojos, de mayor a menor), `/pendientes`, `/ayuda`, `/start`.
+Comandos: `/estado`, `/criticos` (rojos, de mayor a menor), `/pendientes`, `/cancelar <id_basurero>`, `/ruta`, `/ayuda`, `/start`.
+
+`/ruta` propone qué basureros visitar (amarillos y rojos sin recolección pendiente, de mayor
+a menor nivel) con botones **✅ Aprobar y enviar** y **❌ Rechazar**. No se envía nada hasta
+aprobarla. La lógica está en `backend/agente.py` (`proponer_ruta`), con el formato de
+entrada y salida documentado para reemplazarla por una versión con LLM.
+
+### Envío de mensajes
+
+Los mensajes, ubicaciones y ediciones salen por una cola con un hilo propio, en orden, así
+que los comandos y botones no esperan a esos envíos. Ante un 429 se espera el `retry_after`;
+ante un fallo de red se reintenta 3 veces y se descarta. Con Ctrl+C el servidor intenta
+vaciar la cola durante 5 segundos como máximo. La cola vive en memoria.
 
 ## Pruebas
 
@@ -62,6 +75,11 @@ Tema `ciudadlimpia/basurero/{id}/nivel`, mensaje:
 
 Orden de recolección (la publica el servidor), tema `ciudadlimpia/basurero/{id}/recoleccion`:
 `{"id": 12, "asignacion_id": 3, "ts": "2026-11-28T23:45:00Z"}`
+
+La orden se publica retenida (`retain`), así la recibe quien se conecte después. Al completar
+o cancelar la asignación se borra con un mensaje vacío retenido, que el dispositivo debe
+ignorar. Una cancelación se avisa además, sin retener, en
+`ciudadlimpia/basurero/{id}/cancelacion` con el mismo formato.
 
 Estados: verde 0–69, amarillo 70–89, rojo 90–100. Las coordenadas de los basureros
 de ejemplo son aproximadas.
