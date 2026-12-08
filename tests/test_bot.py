@@ -99,7 +99,10 @@ def test_boton_de_basurero_desconocido(bot, db, sesion):
 def test_boton_con_datos_basura_se_ignora(bot, db, sesion):
     bot.procesar_update(boton(data="enviar:abc"))
     bot.procesar_update(boton(data="otra_cosa"))
-    assert db.contar("asignaciones") == 0 and sesion.llamadas == []
+    assert db.contar("asignaciones") == 0
+    # solo se contesta la pulsación, sin texto
+    assert [(m, d["text"]) for m, d in sesion.llamadas] == [
+        ("answerCallbackQuery", "")] * 2
 
 
 # ---- comandos ----

@@ -67,13 +67,13 @@ def main():
     if not tg.configurado:
         log.warning("TELEGRAM_TOKEN/TELEGRAM_CHAT_ID vacíos: las alertas solo "
                     "se mostrarán en consola")
-    motor = MotorAlertas(db, tg)
-
     cliente = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
 
-    def publicar(topico: str, payload: str):
+    def publicar(topico: str, payload: str, retain: bool):
         # QoS 1: si el broker está caído, paho la envía al reconectar.
-        cliente.publish(topico, payload, qos=1)
+        cliente.publish(topico, payload, qos=1, retain=retain)
+
+    motor = MotorAlertas(db, tg, publicar=publicar)
 
     def on_connect(c, _u, _f, rc, _p=None):
         if rc == 0:
@@ -98,7 +98,7 @@ def main():
     threading.Thread(target=_hilo_revision, args=(motor, detener),
                      daemon=True).start()
     if tg.configurado:
-        bot = Bot(tg, db, motor, publicar=publicar)
+        bot = Bot(tg, db, motor)
         threading.Thread(target=bot.correr, args=(detener,), daemon=True).start()
         log.info("Bot de Telegram activo (long polling)")
     try:

@@ -12,6 +12,9 @@ HONDURAS = timezone(timedelta(hours=-6), "America/Tegucigalpa")
 ACCION_ENVIAR, ACCION_MANUAL = "enviar", "manual"
 ACCION_VIEJA = "recolectado"  # botón anterior, aún visible en mensajes ya enviados
 
+# Decisión de una ruta (callback_data = "accion:id_ruta")
+ACCION_APROBAR, ACCION_RECHAZAR = "aprobar", "rechazar"
+
 # Resultado de quitar_botones
 BOTON_QUITADO, BOTON_AUSENTE, BOTON_ERROR = "quitado", "ausente", "error"
 _IGNORADO = object()  # un 400 esperado que se trató como éxito silencioso
@@ -68,6 +71,13 @@ def teclado(tipo: str, basurero_id: int) -> dict | None:
     texto, accion = _BOTONES[tipo]
     return {"inline_keyboard": [[{
         "text": texto, "callback_data": f"{accion}:{basurero_id}"}]]}
+
+
+def teclado_ruta(ruta_id: int) -> dict:
+    return {"inline_keyboard": [[
+        {"text": "✅ Aprobar y enviar",
+         "callback_data": f"{ACCION_APROBAR}:{ruta_id}"},
+        {"text": "❌ Rechazar", "callback_data": f"{ACCION_RECHAZAR}:{ruta_id}"}]]}
 
 
 def _parsear_chats(valor: str) -> list[str]:
@@ -151,11 +161,13 @@ class Telegram:
             todo_ok = todo_ok and ok and ok_loc
         return todo_ok
 
-    def enviar_orden(self, basurero, nivel_pct: float | None, asignado_por: str) -> bool:
-        """Aviso a la cuadrilla con el basurero, su nivel y la ubicación."""
+    def enviar_orden(self, basurero, nivel_pct: float | None, asignado_por: str,
+                     parada: str = "") -> bool:
+        """Aviso a la cuadrilla con el basurero, su nivel y la ubicación.
+        parada: p. ej. "1 de 3" cuando la orden es parte de una ruta."""
         nivel = "sin lecturas" if nivel_pct is None else f"{nivel_pct:.1f}%"
         texto = "\n".join([
-            "🚛 Orden de recolección",
+            "🚛 Orden de recolección" + (f" · parada {parada}" if parada else ""),
             f"Basurero: {basurero.nombre} (#{basurero.id})",
             f"Nivel: {nivel}",
             f"Ubicación: {basurero.lat:.5f}, {basurero.lon:.5f}",
@@ -179,6 +191,10 @@ class Telegram:
     # ---- bot interactivo ----
     def enviar_texto(self, chat_id, texto: str) -> bool:
         return self._llamar("sendMessage", {"chat_id": chat_id, "text": texto}) is not None
+
+    def enviar_con_botones(self, chat_id, texto: str, botones: dict) -> bool:
+        return self._llamar("sendMessage", {
+            "chat_id": chat_id, "text": texto, "reply_markup": botones}) is not None
 
     def responder_callback(self, callback_id: str, texto: str) -> bool:
         # "query is too old" (la pulsación caducó) es un WARNING, no un error.

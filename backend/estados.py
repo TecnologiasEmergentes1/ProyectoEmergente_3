@@ -3,6 +3,7 @@ VERDE, AMARILLO, ROJO = "verde", "amarillo", "rojo"
 UMBRAL_AMARILLO = 70
 UMBRAL_ROJO = 90
 SALTO_VACIADO = 40  # puntos de caída brusca que se interpretan como vaciado
+NIVEL_VACIO = 15  # con una recolección pendiente, este nivel o menos es vaciado
 
 
 def estado_de(nivel_pct: float) -> str:

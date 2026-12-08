@@ -1,5 +1,6 @@
 """Acceso a SQLite. Una sola conexión compartida protegida por un lock
 (el callback MQTT y el hilo de revisión la usan a la vez)."""
+import json
 import sqlite3
 import threading
 from dataclasses import dataclass
@@ -28,6 +29,18 @@ class Asignacion:
 
 _COLS_ASIGNACION = ("id, basurero_id, ts_asignado, asignado_por, chat_id, estado,"
                     " ts_completado, vaciado_id")
+
+
+@dataclass(frozen=True)
+class Ruta:
+    id: int
+    ts_propuesta: str
+    orden_json: str
+    resumen: str
+    estado: str  # 'pendiente', 'aprobada' o 'rechazada'
+    chat_id: int | None
+    decidido_por: str | None
+    ts_decision: str | None
 
 
 # Coordenadas aproximadas de puntos reales de Tegucigalpa.
@@ -62,6 +75,12 @@ CREATE TABLE IF NOT EXISTS asignaciones(
 -- Como mucho una asignación pendiente por basurero.
 CREATE UNIQUE INDEX IF NOT EXISTS una_pendiente_por_basurero
     ON asignaciones(basurero_id) WHERE estado = 'pendiente';
+CREATE TABLE IF NOT EXISTS rutas(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts_propuesta TEXT NOT NULL,
+    orden_json TEXT NOT NULL, resumen TEXT NOT NULL,
+    estado TEXT NOT NULL DEFAULT 'pendiente'
+        CHECK (estado IN ('pendiente', 'aprobada', 'rechazada')),
+    chat_id INTEGER, decidido_por TEXT, ts_decision TEXT);
 """
 
 
@@ -170,10 +189,51 @@ class BaseDatos:
             f"SELECT {_COLS_ASIGNACION} FROM asignaciones"
             " WHERE estado='pendiente' ORDER BY id")]
 
+    def cancelar_asignacion(self, asignacion_id: int):
+        self._ejecutar("UPDATE asignaciones SET estado='cancelada' WHERE id=?",
+                       (asignacion_id,), commit=True)
+
     def completar_asignacion(self, asignacion_id: int, ts: str, vaciado_id: int):
         self._ejecutar(
             "UPDATE asignaciones SET estado='completada', ts_completado=?,"
             " vaciado_id=? WHERE id=?", (ts, vaciado_id, asignacion_id), commit=True)
+
+    # ---- rutas ----
+    def crear_ruta(self, ts, orden: list[int], resumen: str, chat_id) -> int:
+        return self._insertar(
+            "INSERT INTO rutas(ts_propuesta, orden_json, resumen, chat_id)"
+            " VALUES (?,?,?,?)", (ts, json.dumps(orden), resumen, chat_id))
+
+    def obtener_ruta(self, ruta_id: int) -> Ruta | None:
+        f = self._ejecutar(
+            "SELECT id, ts_propuesta, orden_json, resumen, estado, chat_id,"
+            " decidido_por, ts_decision FROM rutas WHERE id=?", (ruta_id,))
+        return Ruta(*f[0]) if f else None
+
+    def decidir_ruta(self, ruta_id: int, estado: str, quien: str, ts: str) -> bool:
+        """False si la ruta no estaba pendiente: solo se decide una vez."""
+        with self._lock:
+            cambiadas = self._con.execute(
+                "UPDATE rutas SET estado=?, decidido_por=?, ts_decision=?"
+                " WHERE id=? AND estado='pendiente'",
+                (estado, quien, ts, ruta_id)).rowcount
+            self._con.commit()
+            return cambiadas == 1
+
+    def ultima_bateria(self, bid: int) -> float | None:
+        f = self._ejecutar(
+            "SELECT bateria_v FROM lecturas WHERE basurero_id=?"
+            " ORDER BY id DESC LIMIT 1", (bid,))
+        return f[0][0] if f else None
+
+    def inicio_racha(self, bid: int, nivel_min: float) -> str | None:
+        """ts de la primera lectura de la racha actual con nivel >= nivel_min;
+        None si la última lectura está por debajo (o no hay lecturas)."""
+        f = self._ejecutar(
+            "SELECT ts FROM lecturas WHERE basurero_id=? AND id > COALESCE("
+            "(SELECT MAX(id) FROM lecturas WHERE basurero_id=? AND nivel_pct<?), 0)"
+            " ORDER BY id LIMIT 1", (bid, bid, nivel_min))
+        return f[0][0] if f else None
 
     def ultimo_vaciado_ts(self, bid: int) -> str | None:
         f = self._ejecutar(
@@ -192,6 +252,6 @@ class BaseDatos:
 
     def contar(self, tabla: str) -> int:
         if tabla not in ("basureros", "lecturas", "alertas", "vaciados",
-                         "asignaciones"):
+                         "asignaciones", "rutas"):
             raise ValueError(tabla)
         return self._ejecutar(f"SELECT COUNT(*) FROM {tabla}")[0][0]
