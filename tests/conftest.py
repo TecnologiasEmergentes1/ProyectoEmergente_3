@@ -21,6 +21,10 @@ class RelojFalso:
 class NotificadorFalso:
     def __init__(self):
         self.enviados = []
+        self.avisos = []
+
+    def enviar_aviso(self, texto):
+        self.avisos.append(texto)
 
     def enviar_alerta(self, basurero, tipo, nivel_pct, ts):
         self.enviados.append((basurero.id, tipo, nivel_pct))

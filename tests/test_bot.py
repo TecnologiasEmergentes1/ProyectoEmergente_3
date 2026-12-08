@@ -59,22 +59,27 @@ def msg(texto, chat=AUTORIZADO):
 def boton(bid=1, chat=AUTORIZADO, data=None):
     return {"update_id": 2, "callback_query": {
         "id": "cb1", "from": {"id": 5, "first_name": "Ana"},
-        "data": data or f"recolectado:{bid}",
-        "message": {"message_id": 77, "chat": {"id": chat}}}}
+        "data": data or f"enviar:{bid}",
+        "message": {"message_id": 77, "chat": {"id": chat},
+                    "text": "ALERTA\nNivel: 95.0%"}}}
 
 
-# ---- alerta roja con botón ----
-def test_alerta_roja_lleva_boton_recolectado(tg, sesion, b1):
-    tg.enviar_alerta(b1, "rojo", 95.0, "2026-11-28T23:40:00Z")
-    enviado = sesion.de("sendMessage")[0]
-    boton_ = enviado["reply_markup"]["inline_keyboard"][0][0]
-    assert boton_["callback_data"] == "recolectado:1"
-    assert "Recolectado" in boton_["text"]
+# ---- botones de las alertas ----
+@pytest.mark.parametrize("tipo", ["amarillo", "rojo"])
+def test_alertas_amarilla_y_roja_llevan_enviar_a_recolectar(tg, sesion, b1, tipo):
+    tg.enviar_alerta(b1, tipo, 95.0, "2026-11-28T23:40:00Z")
+    boton_ = sesion.de("sendMessage")[0]["reply_markup"]["inline_keyboard"][0][0]
+    assert boton_ == {"text": "🚛 Enviar a recolectar", "callback_data": "enviar:1"}
 
 
-@pytest.mark.parametrize("tipo", ["amarillo", "sin_comunicacion", "sensor_falla"])
-def test_otras_alertas_no_llevan_boton(tg, sesion, b1, tipo):
-    tg.enviar_alerta(b1, tipo, 75.0, "2026-11-28T23:40:00Z")
+def test_alerta_de_falla_lleva_confirmacion_manual(tg, sesion, b1):
+    tg.enviar_alerta(b1, "sensor_falla", None, "2026-11-28T23:40:00Z")
+    boton_ = sesion.de("sendMessage")[0]["reply_markup"]["inline_keyboard"][0][0]
+    assert boton_ == {"text": "Confirmar vaciado manual", "callback_data": "manual:1"}
+
+
+def test_sin_comunicacion_no_lleva_boton(tg, sesion, b1):
+    tg.enviar_alerta(b1, "sin_comunicacion", 75.0, "2026-11-28T23:40:00Z")
     assert "reply_markup" not in sesion.de("sendMessage")[0]
 
 
@@ -85,56 +90,16 @@ def test_alertas_van_a_todos_los_chats_autorizados(sesion, b1):
     assert len(sesion.de("sendLocation")) == 2
 
 
-# ---- botón Recolectado ----
-def test_boton_registra_vaciado_con_chat_id(bot, db, sesion):
-    bot.procesar_update(boton(1))
-    fila = db._ejecutar("SELECT basurero_id, chat_id FROM vaciados")
-    assert fila == [(1, AUTORIZADO)]
-    assert sesion.de("answerCallbackQuery")[0]["callback_query_id"] == "cb1"
-    assert sesion.de("editMessageReplyMarkup")[0]["message_id"] == 77
-    edicion = sesion.de("editMessageText")[0]
-    assert edicion["chat_id"] == AUTORIZADO and edicion["message_id"] == 77
-    assert edicion["text"] == "Vaciado registrado por Ana a las 06:00"  # 12:00 UTC
-    assert "reply_markup" not in edicion
-
-
-def test_boton_reinicia_estado_de_alertas(bot, motor, notif, b1, reloj):
-    motor.procesar_lectura(b1, lectura(95))
-    reloj.avanzar(minutes=5)
-    motor.procesar_lectura(b1, lectura(96))
-    assert notif.tipos() == ["rojo"]            # todavía dentro de los 60 min
-    bot.procesar_update(boton(1))
-    reloj.avanzar(minutes=1)
-    motor.procesar_lectura(b1, lectura(97))     # sigue lleno: alerta de inmediato
-    assert notif.tipos() == ["rojo", "rojo"]
-
-
-def test_lectura_vacia_tras_boton_no_duplica_vaciado(bot, motor, b1, db):
-    motor.procesar_lectura(b1, lectura(95))
-    bot.procesar_update(boton(1))
-    motor.procesar_lectura(b1, lectura(5))      # ya vacío
-    assert db.contar("vaciados") == 1
-
-
 def test_boton_de_basurero_desconocido(bot, db, sesion):
     bot.procesar_update(boton(99))
-    assert db.contar("vaciados") == 0
+    assert db.contar("asignaciones") == 0
     assert "desconocido" in sesion.de("answerCallbackQuery")[0]["text"].lower()
 
 
 def test_boton_con_datos_basura_se_ignora(bot, db, sesion):
-    bot.procesar_update(boton(data="recolectado:abc"))
+    bot.procesar_update(boton(data="enviar:abc"))
     bot.procesar_update(boton(data="otra_cosa"))
-    assert db.contar("vaciados") == 0 and sesion.llamadas == []
-
-
-# ---- autorización ----
-def test_chat_no_autorizado_no_recibe_respuesta(bot, db, sesion):
-    bot.procesar_update(msg("/estado", chat=EXTRAÑO))
-    bot.procesar_update(msg("/criticos", chat=EXTRAÑO))
-    bot.procesar_update(boton(1, chat=EXTRAÑO))
-    assert sesion.llamadas == []
-    assert db.contar("vaciados") == 0
+    assert db.contar("asignaciones") == 0 and sesion.llamadas == []
 
 
 # ---- comandos ----

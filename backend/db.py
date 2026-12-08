@@ -14,6 +14,22 @@ class Basurero:
     altura_cm: float
 
 
+@dataclass(frozen=True)
+class Asignacion:
+    id: int
+    basurero_id: int
+    ts_asignado: str
+    asignado_por: str
+    chat_id: int | None
+    estado: str  # 'pendiente', 'completada' o 'cancelada'
+    ts_completado: str | None
+    vaciado_id: int | None
+
+
+_COLS_ASIGNACION = ("id, basurero_id, ts_asignado, asignado_por, chat_id, estado,"
+                    " ts_completado, vaciado_id")
+
+
 # Coordenadas aproximadas de puntos reales de Tegucigalpa.
 BASUREROS_EJEMPLO = [
     Basurero(1, "Parque Central (Catedral)", 14.10180, -87.20650, 100.0),
@@ -37,6 +53,15 @@ CREATE TABLE IF NOT EXISTS vaciados(
     id INTEGER PRIMARY KEY AUTOINCREMENT, basurero_id INTEGER NOT NULL,
     ts TEXT NOT NULL, chat_id INTEGER,
     origen TEXT NOT NULL DEFAULT 'automatico');
+CREATE TABLE IF NOT EXISTS asignaciones(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, basurero_id INTEGER NOT NULL,
+    ts_asignado TEXT NOT NULL, asignado_por TEXT NOT NULL, chat_id INTEGER,
+    estado TEXT NOT NULL DEFAULT 'pendiente'
+        CHECK (estado IN ('pendiente', 'completada', 'cancelada')),
+    ts_completado TEXT, vaciado_id INTEGER);
+-- Como mucho una asignación pendiente por basurero.
+CREATE UNIQUE INDEX IF NOT EXISTS una_pendiente_por_basurero
+    ON asignaciones(basurero_id) WHERE estado = 'pendiente';
 """
 
 
@@ -64,6 +89,12 @@ class BaseDatos:
             if commit:
                 self._con.commit()
             return filas
+
+    def _insertar(self, sql, params) -> int:
+        with self._lock:
+            nuevo_id = self._con.execute(sql, params).lastrowid
+            self._con.commit()
+            return nuevo_id
 
     def sembrar(self):
         """Inserta los basureros de ejemplo si la tabla está vacía."""
@@ -107,14 +138,42 @@ class BaseDatos:
             "INSERT INTO alertas(basurero_id, tipo, nivel_pct, ts)"
             " VALUES (?,?,?,?)", (bid, tipo, nivel_pct, ts), commit=True)
 
-    def registrar_vaciado(self, bid, ts, chat_id=None, origen="automatico"):
+    def hay_alerta_desde(self, bid: int, tipo: str, desde_ts: str) -> bool:
+        return bool(self._ejecutar(
+            "SELECT 1 FROM alertas WHERE basurero_id=? AND tipo=? AND ts>? LIMIT 1",
+            (bid, tipo, desde_ts)))
+
+    def registrar_vaciado(self, bid, ts, chat_id=None, origen="automatico") -> int:
         """origen: 'manual' (botón; chat_id = quién confirmó) o 'automatico'
-        (detectado por la caída de nivel)."""
+        (detectado por la caída de nivel). Devuelve el id del vaciado."""
         if origen not in ("manual", "automatico"):
             raise ValueError(origen)
-        self._ejecutar(
+        return self._insertar(
             "INSERT INTO vaciados(basurero_id, ts, chat_id, origen)"
-            " VALUES (?,?,?,?)", (bid, ts, chat_id, origen), commit=True)
+            " VALUES (?,?,?,?)", (bid, ts, chat_id, origen))
+
+    # ---- asignaciones ----
+    def crear_asignacion(self, bid, ts, asignado_por, chat_id) -> int:
+        return self._insertar(
+            "INSERT INTO asignaciones(basurero_id, ts_asignado, asignado_por,"
+            " chat_id) VALUES (?,?,?,?)", (bid, ts, asignado_por, chat_id))
+
+    def asignacion_pendiente(self, bid: int) -> Asignacion | None:
+        f = self._ejecutar(
+            f"SELECT {_COLS_ASIGNACION} FROM asignaciones"
+            " WHERE basurero_id=? AND estado='pendiente'", (bid,))
+        return Asignacion(*f[0]) if f else None
+
+    def asignaciones_pendientes(self) -> list[Asignacion]:
+        """De la más antigua a la más reciente."""
+        return [Asignacion(*f) for f in self._ejecutar(
+            f"SELECT {_COLS_ASIGNACION} FROM asignaciones"
+            " WHERE estado='pendiente' ORDER BY id")]
+
+    def completar_asignacion(self, asignacion_id: int, ts: str, vaciado_id: int):
+        self._ejecutar(
+            "UPDATE asignaciones SET estado='completada', ts_completado=?,"
+            " vaciado_id=? WHERE id=?", (ts, vaciado_id, asignacion_id), commit=True)
 
     def ultimo_vaciado_ts(self, bid: int) -> str | None:
         f = self._ejecutar(
@@ -132,6 +191,7 @@ class BaseDatos:
         return [(Basurero(*f[:5]), f[5], f[6]) for f in filas]
 
     def contar(self, tabla: str) -> int:
-        if tabla not in ("basureros", "lecturas", "alertas", "vaciados"):
+        if tabla not in ("basureros", "lecturas", "alertas", "vaciados",
+                         "asignaciones"):
             raise ValueError(tabla)
         return self._ejecutar(f"SELECT COUNT(*) FROM {tabla}")[0][0]

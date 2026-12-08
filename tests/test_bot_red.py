@@ -59,8 +59,8 @@ def msg(texto, chat=AUTORIZADO):
 def boton(bid=1, chat=AUTORIZADO):
     return {"update_id": 2, "callback_query": {
         "id": "cb1", "from": {"id": 5, "first_name": "Ana"},
-        "data": f"recolectado:{bid}",
-        "message": {"message_id": 77, "chat": {"id": chat}}}}
+        "data": f"manual:{bid}",
+        "message": {"message_id": 77, "chat": {"id": chat}, "text": "FALLA"}}}
 
 
 @pytest.fixture
@@ -71,6 +71,13 @@ def sesion():
 @pytest.fixture
 def bot(sesion, db, motor):
     return Bot(Telegram("T", str(AUTORIZADO), sesion=sesion), db, motor)
+
+
+@pytest.fixture
+def en_falla(motor, db):
+    for bid in (1, 2):
+        for _ in range(3):
+            motor.lectura_invalida(db.obtener_basurero(bid))
 
 
 def _esperar(cond, segundos=3):
@@ -169,16 +176,8 @@ def test_quitar_botones_ok(sesion):
     assert sesion.de("editMessageReplyMarkup")[0]["reply_markup"] == {"inline_keyboard": []}
 
 
-def test_boton_que_ya_no_existe_responde_ya_registrado_sin_errores(bot, sesion, db, caplog):
-    sesion.respuestas["editMessageReplyMarkup"] = (400, NO_MODIFICADO)
-    bot.procesar_update(boton(1))
-    assert db.contar("vaciados") == 0
-    assert sesion.de("answerCallbackQuery")[0]["text"] == "Ya registrado ✅"
-    assert sesion.de("editMessageText") == []
-    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
-
-
 # ---- 3. sin vaciados duplicados + columna origen ----
+@pytest.mark.usefixtures("en_falla")
 def test_segundo_clic_en_5_min_responde_ya_registrado(bot, db, sesion, reloj):
     bot.procesar_update(boton(1))
     reloj.avanzar(minutes=4, seconds=59)
@@ -189,6 +188,7 @@ def test_segundo_clic_en_5_min_responde_ya_registrado(bot, db, sesion, reloj):
     assert len(sesion.de("editMessageText")) == 1   # el texto se cambia solo la primera vez
 
 
+@pytest.mark.usefixtures("en_falla")
 def test_pasados_5_min_se_puede_registrar_otro(bot, db, reloj):
     bot.procesar_update(boton(1))
     reloj.avanzar(minutes=5)
@@ -196,12 +196,14 @@ def test_pasados_5_min_se_puede_registrar_otro(bot, db, reloj):
     assert db.contar("vaciados") == 2
 
 
+@pytest.mark.usefixtures("en_falla")
 def test_la_ventana_es_por_basurero(bot, db):
     bot.procesar_update(boton(1))
     bot.procesar_update(boton(2))
     assert db.contar("vaciados") == 2
 
 
+@pytest.mark.usefixtures("en_falla")
 def test_origen_manual_al_usar_el_boton(bot, db):
     bot.procesar_update(boton(1))
     assert db._ejecutar("SELECT origen, chat_id FROM vaciados") == [("manual", AUTORIZADO)]
@@ -213,9 +215,12 @@ def test_origen_automatico_al_detectar_caida(motor, db, b1):
     assert db._ejecutar("SELECT origen, chat_id FROM vaciados") == [("automatico", None)]
 
 
+@pytest.mark.usefixtures("en_falla")
 def test_boton_tras_vaciado_automatico_reciente_no_duplica(bot, motor, db, b1, sesion):
     motor.procesar_lectura(b1, lectura(95))
     motor.procesar_lectura(b1, lectura(10))     # vaciado automático
+    for _ in range(3):                          # y después falla el sensor
+        motor.lectura_invalida(b1)
     bot.procesar_update(boton(1))
     assert db.contar("vaciados") == 1
     assert "Ya registrado" in sesion.de("answerCallbackQuery")[0]["text"]
@@ -239,17 +244,19 @@ def test_migracion_origen_marca_manuales_los_que_tienen_chat_id(tmp_path):
     assert d._ejecutar("SELECT origen FROM vaciados ORDER BY id") == [("manual",), ("automatico",)]
 
 
-# ---- orden de las acciones al pulsar "Recolectado" ----
-def test_orden_quitar_boton_responder_registrar_editar_texto(bot, sesion, db):
+# ---- orden de las acciones al confirmar a mano ----
+@pytest.mark.usefixtures("en_falla")
+def test_orden_responder_y_editar_texto(bot, sesion, db):
     bot.procesar_update(boton(1))
-    assert [m for m, _ in sesion.llamadas] == [
-        "editMessageReplyMarkup", "answerCallbackQuery", "editMessageText"]
-    assert sesion.de("editMessageText")[0]["text"] == "Vaciado registrado por Ana a las 06:00"
-    assert sesion.de("answerCallbackQuery")[0]["text"] == "Recolección registrada ✅"
+    assert [m for m, _ in sesion.llamadas] == ["answerCallbackQuery", "editMessageText"]
+    assert sesion.de("editMessageText")[0]["text"] == (
+        "FALLA\n✅ Vaciado confirmado manualmente por Ana a las 06:00")
+    assert sesion.de("answerCallbackQuery")[0]["text"] == "Vaciado registrado ✅"
     assert db.contar("vaciados") == 1
 
 
-def test_pulsacion_repetida_no_inserta_ni_edita_otra_vez(bot, sesion, db):
+@pytest.mark.usefixtures("en_falla")
+def test_pulsacion_repetida_no_inserta_ni_edita_otra_vez(bot, sesion, db, caplog):
     bot.procesar_update(boton(1))
     # Telegram ya no tiene botón que quitar: el 2º clic recibe "not modified"
     sesion.respuestas["editMessageReplyMarkup"] = (400, NO_MODIFICADO)
@@ -257,18 +264,9 @@ def test_pulsacion_repetida_no_inserta_ni_edita_otra_vez(bot, sesion, db):
     bot.procesar_update(boton(1))
     assert db.contar("vaciados") == 1
     textos = [d["text"] for d in sesion.de("answerCallbackQuery")]
-    assert textos == ["Recolección registrada ✅", "Ya registrado ✅", "Ya registrado ✅"]
+    assert textos == ["Vaciado registrado ✅", "Ya registrado ✅", "Ya registrado ✅"]
     assert len(sesion.de("editMessageText")) == 1
-
-
-def test_pulsacion_repetida_con_boton_viejo_dentro_de_5_min(bot, sesion, db, reloj):
-    """El botón sigue en pantalla (p. ej. otra alerta roja) pero hay vaciado reciente."""
-    bot.procesar_update(boton(1))
-    reloj.avanzar(minutes=2)
-    bot.procesar_update(boton(1))
-    assert db.contar("vaciados") == 1
-    assert sesion.de("answerCallbackQuery")[1]["text"] == "Ya registrado ✅"
-    assert len(sesion.de("editMessageText")) == 1
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
 # ---- 1. "query is too old" no es ERROR ----
@@ -276,6 +274,7 @@ TOO_OLD = ('{"ok":false,"error_code":400,"description":"Bad Request: query is to
            'old and response timeout expired or query ID is invalid"}')
 
 
+@pytest.mark.usefixtures("en_falla")
 def test_query_too_old_es_warning_y_no_frena_el_registro(bot, sesion, db, caplog):
     sesion.respuestas["answerCallbackQuery"] = (400, TOO_OLD)
     with caplog.at_level(logging.DEBUG):
@@ -343,7 +342,9 @@ def test_ventana_de_vaciado_automatico_es_por_basurero(motor, db, reloj):
 
 def test_vaciado_automatico_tras_manual_reciente_no_se_duplica(motor, db, b1, reloj):
     motor.procesar_lectura(b1, lectura(95))
-    motor.registrar_recoleccion(b1, AUTORIZADO)   # manual
+    for _ in range(3):
+        motor.lectura_invalida(b1)
+    motor.confirmar_vaciado_manual(b1, AUTORIZADO)  # manual
     reloj.avanzar(minutes=1)
     motor.procesar_lectura(b1, lectura(95))
     motor.procesar_lectura(b1, lectura(10))       # auto, dentro de la ventana

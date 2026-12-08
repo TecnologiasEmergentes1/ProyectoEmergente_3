@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import random
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -13,7 +14,12 @@ from dotenv import load_dotenv
 from backend.db import BASUREROS_EJEMPLO
 
 NIVELES_INICIALES = {1: 20.0, 2: 45.0, 3: 60.0}
-TICKS_LLENO_ANTES_DE_VACIAR = 3
+TICKS_LLENO_ANTES_DE_VACIAR = 3  # solo con --auto-vaciar
+TOPICO_ORDENES = "ciudadlimpia/basurero/+/recoleccion"
+_TOPICO_ORDEN = re.compile(r"^ciudadlimpia/basurero/(\d+)/recoleccion$")
+ESPERA_CAMION_S = (10, 30)
+ESPERA_CAMION_RAPIDO_S = (3, 8)
+NIVEL_VACIADO = (0, 8)
 
 
 def topico(bid: int) -> str:
@@ -43,6 +49,46 @@ def mensaje_invalido(b, n: int) -> str:
                        "bateria_v": 3.8, "ts": _ahora()})
 
 
+class Simulacion:
+    """Niveles de los basureros, sin red. Se vacían solo cuando llega una orden
+    de recolección (o solos al llenarse, con auto_vaciar)."""
+
+    def __init__(self, rapido=False, auto_vaciar=False, reloj=time.monotonic,
+                 azar=random):
+        self.rapido, self.auto_vaciar = rapido, auto_vaciar
+        self.reloj, self.azar = reloj, azar
+        self.niveles = dict(NIVELES_INICIALES)
+        self.llenos = {bid: 0 for bid in self.niveles}
+        self.camiones: dict[int, float] = {}  # id -> momento en que llega
+
+    def recibir_orden(self, topico_orden: str) -> float | None:
+        """Devuelve los segundos que tardará el camión, o None si se ignora
+        (tema o basurero desconocido, o ya hay un camión en camino)."""
+        m = _TOPICO_ORDEN.match(topico_orden)
+        bid = int(m.group(1)) if m else None
+        if bid not in self.niveles or bid in self.camiones:
+            return None
+        espera = self.azar.uniform(
+            *(ESPERA_CAMION_RAPIDO_S if self.rapido else ESPERA_CAMION_S))
+        self.camiones[bid] = self.reloj() + espera
+        return espera
+
+    def avanzar(self, bid: int) -> float:
+        """Nivel del basurero en esta ronda."""
+        if bid in self.camiones and self.reloj() >= self.camiones[bid]:
+            del self.camiones[bid]
+            self.niveles[bid] = self.azar.uniform(*NIVEL_VACIADO)
+            self.llenos[bid] = 0
+            return self.niveles[bid]
+        paso = self.azar.uniform(5, 9) if self.rapido else self.azar.uniform(0.3, 1.0)
+        self.niveles[bid] = min(100.0, self.niveles[bid] + paso)
+        if self.auto_vaciar and self.niveles[bid] >= 98:
+            self.llenos[bid] += 1
+            if self.llenos[bid] > TICKS_LLENO_ANTES_DE_VACIAR:
+                self.niveles[bid], self.llenos[bid] = 5.0, 0
+        return self.niveles[bid]
+
+
 def main():
     import paho.mqtt.client as mqtt
 
@@ -56,16 +102,29 @@ def main():
                    help="el basurero ID (por defecto 1) envía lecturas inválidas")
     p.add_argument("--silencio", type=int, metavar="ID",
                    help="el basurero ID deja de reportar")
+    p.add_argument("--auto-vaciar", action="store_true",
+                   help="los basureros llenos se vacían solos, sin orden")
     a = p.parse_args()
     if a.intervalo < 1:
         p.error("--intervalo debe ser >= 1 s (el ts tiene resolución de segundos)")
 
-    niveles = dict(NIVELES_INICIALES)
-    llenos = {b.id: 0 for b in BASUREROS_EJEMPLO}
+    sim = Simulacion(rapido=a.rapido, auto_vaciar=a.auto_vaciar)
     rondas = 0
     host = os.getenv("MQTT_HOST", "localhost")
     puerto = int(os.getenv("MQTT_PORT", "1883"))
     cli = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+
+    def on_connect(c, _u, _f, rc, _p=None):
+        if rc == 0:
+            c.subscribe(TOPICO_ORDENES, qos=1)
+
+    def on_message(_c, _u, msg):
+        espera = sim.recibir_orden(msg.topic)
+        if espera is not None:
+            print(f"  orden recibida en {msg.topic}: el camión llega en {espera:.0f} s")
+
+    cli.on_connect = on_connect
+    cli.on_message = on_message
     try:
         cli.connect(host, puerto)
     except OSError as e:
@@ -75,20 +134,16 @@ def main():
     try:
         while True:
             for b in BASUREROS_EJEMPLO:
+                # El nivel avanza aunque no se reporte: el camión llega igual.
+                nivel = sim.avanzar(b.id)
                 if b.id == a.silencio:
                     continue
                 if b.id == a.falla:
                     payload, etiqueta = mensaje_invalido(b, rondas), "INVÁLIDA"
                 else:
-                    paso = random.uniform(5, 9) if a.rapido else random.uniform(0.3, 1.0)
-                    niveles[b.id] = min(100.0, niveles[b.id] + paso)
-                    if niveles[b.id] >= 98:
-                        llenos[b.id] += 1
-                        if llenos[b.id] > TICKS_LLENO_ANTES_DE_VACIAR:
-                            niveles[b.id], llenos[b.id] = 5.0, 0  # el camión vació el basurero
                     bateria = max(3.3, 4.1 - rondas * 0.002)
-                    payload = mensaje_valido(b, niveles[b.id], bateria)
-                    etiqueta = f"{niveles[b.id]:.1f}%"
+                    payload = mensaje_valido(b, nivel, bateria)
+                    etiqueta = f"{nivel:.1f}%"
                 cli.publish(topico(b.id), payload)
                 print(f"  basurero {b.id}: {etiqueta}")
             rondas += 1
