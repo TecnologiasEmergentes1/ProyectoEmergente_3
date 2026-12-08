@@ -42,12 +42,13 @@ def procesar_mensaje(topico: str, payload: bytes, db: BaseDatos,
     return "ok"
 
 
-def _hilo_silencio(motor: MotorAlertas, detener: threading.Event):
+def _hilo_revision(motor: MotorAlertas, detener: threading.Event):
     while not detener.wait(INTERVALO_REVISION_S):
-        try:
-            motor.revisar_silencio()
-        except Exception:
-            log.exception("Error en la revisión de silencio")
+        for revisar in (motor.revisar_silencio, motor.revisar_pendientes):
+            try:
+                revisar()
+            except Exception:
+                log.exception("Error en la revisión periódica")
 
 
 def main():
@@ -61,21 +62,18 @@ def main():
     puerto = int(os.getenv("MQTT_PORT", "1883"))
     db = BaseDatos(os.getenv("DB_PATH", "ciudadlimpia.db"))
     db.sembrar()
-    tg = Telegram(os.getenv("TELEGRAM_TOKEN", ""), os.getenv("TELEGRAM_CHAT_ID", ""))
+    tg = Telegram(os.getenv("TELEGRAM_TOKEN", ""), os.getenv("TELEGRAM_CHAT_ID", ""),
+                  cuadrilla_chat_id=os.getenv("TELEGRAM_CUADRILLA_CHAT_ID", ""))
     if not tg.configurado:
         log.warning("TELEGRAM_TOKEN/TELEGRAM_CHAT_ID vacíos: las alertas solo "
                     "se mostrarán en consola")
     motor = MotorAlertas(db, tg)
 
-    detener = threading.Event()
-    threading.Thread(target=_hilo_silencio, args=(motor, detener),
-                     daemon=True).start()
-    if tg.configurado:
-        threading.Thread(target=Bot(tg, db, motor).correr, args=(detener,),
-                         daemon=True).start()
-        log.info("Bot de Telegram activo (long polling)")
-
     cliente = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+
+    def publicar(topico: str, payload: str):
+        # QoS 1: si el broker está caído, paho la envía al reconectar.
+        cliente.publish(topico, payload, qos=1)
 
     def on_connect(c, _u, _f, rc, _p=None):
         if rc == 0:
@@ -96,6 +94,13 @@ def main():
         cliente.connect(host, puerto)
     except OSError as e:
         raise SystemExit(f"No se pudo conectar al broker MQTT {host}:{puerto}: {e}")
+    detener = threading.Event()
+    threading.Thread(target=_hilo_revision, args=(motor, detener),
+                     daemon=True).start()
+    if tg.configurado:
+        bot = Bot(tg, db, motor, publicar=publicar)
+        threading.Thread(target=bot.correr, args=(detener,), daemon=True).start()
+        log.info("Bot de Telegram activo (long polling)")
     try:
         cliente.loop_forever()
     except KeyboardInterrupt:

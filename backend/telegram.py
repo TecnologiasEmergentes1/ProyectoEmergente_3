@@ -8,7 +8,9 @@ import requests
 log = logging.getLogger("telegram")
 
 HONDURAS = timezone(timedelta(hours=-6), "America/Tegucigalpa")
-PREFIJO_RECOLECTADO = "recolectado:"
+# Acciones de los botones (callback_data = "accion:id_basurero")
+ACCION_ENVIAR, ACCION_MANUAL = "enviar", "manual"
+ACCION_VIEJA = "recolectado"  # botón anterior, aún visible en mensajes ya enviados
 
 # Resultado de quitar_botones
 BOTON_QUITADO, BOTON_AUSENTE, BOTON_ERROR = "quitado", "ausente", "error"
@@ -53,10 +55,19 @@ def formatear_mensaje(basurero, tipo: str, nivel_pct: float | None, ts: str) -> 
     return "\n".join(lineas)
 
 
-def teclado_recolectado(basurero_id: int) -> dict:
+_BOTONES = {
+    "amarillo": ("🚛 Enviar a recolectar", ACCION_ENVIAR),
+    "rojo": ("🚛 Enviar a recolectar", ACCION_ENVIAR),
+    "sensor_falla": ("Confirmar vaciado manual", ACCION_MANUAL),
+}
+
+
+def teclado(tipo: str, basurero_id: int) -> dict | None:
+    if tipo not in _BOTONES:
+        return None
+    texto, accion = _BOTONES[tipo]
     return {"inline_keyboard": [[{
-        "text": "✅ Recolectado",
-        "callback_data": f"{PREFIJO_RECOLECTADO}{basurero_id}"}]]}
+        "text": texto, "callback_data": f"{accion}:{basurero_id}"}]]}
 
 
 def _parsear_chats(valor: str) -> list[str]:
@@ -64,11 +75,14 @@ def _parsear_chats(valor: str) -> list[str]:
 
 
 class Telegram:
-    def __init__(self, token: str, chat_id: str, sesion=requests, timeout: float = 10):
-        """chat_id: uno o varios separados por coma. Son los chats que reciben
-        las alertas y los únicos a los que el bot responde."""
+    def __init__(self, token: str, chat_id: str, sesion=requests, timeout: float = 10,
+                 cuadrilla_chat_id: str = ""):
+        """chat_id: uno o varios separados por coma; reciben las alertas.
+        cuadrilla_chat_id: reciben las órdenes de recolección (si está vacío,
+        van a chat_id). El bot solo atiende a los chats de estas dos listas."""
         self.token = token
         self.chat_ids = _parsear_chats(chat_id)
+        self.cuadrilla_ids = _parsear_chats(cuadrilla_chat_id) or self.chat_ids
         self.sesion = sesion
         self.timeout = timeout
 
@@ -77,7 +91,7 @@ class Telegram:
         return bool(self.token and self.chat_ids)
 
     def autorizado(self, chat_id) -> bool:
-        return str(chat_id) in self.chat_ids
+        return str(chat_id) in self.chat_ids or str(chat_id) in self.cuadrilla_ids
 
     def _llamar(self, metodo: str, datos: dict, timeout: float | None = None,
                 ignorar_400: str | None = None, aviso_400: str | None = None,
@@ -121,17 +135,46 @@ class Telegram:
         if not self.configurado:
             log.warning("Telegram no configurado; alerta solo en consola:\n%s", texto)
             return False
+        return self._enviar_con_ubicacion(self.chat_ids, basurero, texto,
+                                          teclado(tipo, basurero.id))
+
+    def _enviar_con_ubicacion(self, chats, basurero, texto, botones=None) -> bool:
         todo_ok = True
-        for chat in self.chat_ids:
+        for chat in chats:
             datos = {"chat_id": chat, "text": texto}
-            if tipo == "rojo":
-                datos["reply_markup"] = teclado_recolectado(basurero.id)
+            if botones:
+                datos["reply_markup"] = botones
             ok = self._llamar("sendMessage", datos) is not None
             ok_loc = self._llamar("sendLocation", {
                 "chat_id": chat, "latitude": basurero.lat,
                 "longitude": basurero.lon}) is not None
             todo_ok = todo_ok and ok and ok_loc
         return todo_ok
+
+    def enviar_orden(self, basurero, nivel_pct: float | None, asignado_por: str) -> bool:
+        """Aviso a la cuadrilla con el basurero, su nivel y la ubicación."""
+        nivel = "sin lecturas" if nivel_pct is None else f"{nivel_pct:.1f}%"
+        texto = "\n".join([
+            "🚛 Orden de recolección",
+            f"Basurero: {basurero.nombre} (#{basurero.id})",
+            f"Nivel: {nivel}",
+            f"Ubicación: {basurero.lat:.5f}, {basurero.lon:.5f}",
+            f"Enviado por: {asignado_por}"])
+        return self._enviar_con_ubicacion(self.cuadrilla_ids, basurero, texto)
+
+    def enviar_aviso(self, texto: str) -> bool:
+        """Seguimiento (confirmaciones y recordatorios): a los chats de alertas y
+        a la cuadrilla, sin repetir."""
+        if not self.configurado:
+            log.warning("Telegram no configurado; aviso solo en consola:\n%s", texto)
+            return False
+        resultados = [self.enviar_texto(chat, texto) for chat in
+                      dict.fromkeys(self.chat_ids + self.cuadrilla_ids)]
+        return all(resultados)
+
+    def registrar_comandos(self, comandos: list[tuple[str, str]]) -> bool:
+        return self._llamar("setMyCommands", {"commands": [
+            {"command": c, "description": d} for c, d in comandos]}) is not None
 
     # ---- bot interactivo ----
     def enviar_texto(self, chat_id, texto: str) -> bool:

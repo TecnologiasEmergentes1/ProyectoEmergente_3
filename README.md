@@ -24,17 +24,30 @@ python -m simulador.simulador               # publica cada 5 s
 python -m simulador.simulador --rapido --intervalo 2   # alertas en pocos minutos
 python -m simulador.simulador --falla       # el basurero 1 envía lecturas inválidas
 python -m simulador.simulador --silencio 2  # el basurero 2 deja de reportar
+python -m simulador.simulador --auto-vaciar # los llenos se vacían solos
 ```
+
+Un basurero simulado que llega a 100 % se queda lleno hasta recibir una orden de
+recolección; entonces el camión tarda de 10 a 30 s (3 a 8 con `--rapido`).
 
 ## Bot de Telegram
 
-`TELEGRAM_CHAT_ID` admite uno o varios chats separados por coma (ej. `123456,-100987654`).
-Son los chats que reciben las alertas y los únicos a los que el bot responde.
-El bot usa long polling (se activa solo si hay token y chat).
+`TELEGRAM_CHAT_ID` admite uno o varios chats separados por coma (ej. `123456,-100987654`):
+reciben las alertas. `TELEGRAM_CUADRILLA_CHAT_ID` (mismo formato) recibe las órdenes de
+recolección; si está vacío, van a `TELEGRAM_CHAT_ID`. El bot solo atiende a los chats de
+esas dos variables. Usa long polling (se activa solo si hay token y `TELEGRAM_CHAT_ID`).
 
-- Alerta roja: botón **✅ Recolectado** → registra el vaciado (con el `chat_id`) y reinicia los avisos.
-- `/estado`: último nivel y estado de cada basurero.
-- `/criticos`: basureros en rojo, de mayor a menor nivel.
+### Flujo de recolección
+
+1. En una alerta amarilla o roja, **🚛 Enviar a recolectar** crea una asignación pendiente,
+   avisa a la cuadrilla y publica la orden por MQTT.
+2. El vaciado se registra cuando el sensor detecta una caída de más de 40 puntos, y eso
+   completa la asignación.
+3. Con una asignación pendiente la alerta roja no se repite; a los 60 minutos, si sigue en
+   amarillo o rojo, se envía un único recordatorio.
+4. Solo si el sensor está en falla, la alerta trae **Confirmar vaciado manual**.
+
+Comandos: `/estado`, `/criticos` (rojos, de mayor a menor), `/pendientes`, `/ayuda`, `/start`.
 
 ## Pruebas
 
@@ -46,6 +59,9 @@ python -m pytest
 
 Tema `ciudadlimpia/basurero/{id}/nivel`, mensaje:
 `{"id": 12, "nivel_pct": 92.0, "distancia_cm": 8.0, "bateria_v": 3.9, "ts": "2026-11-28T23:40:00Z"}`
+
+Orden de recolección (la publica el servidor), tema `ciudadlimpia/basurero/{id}/recoleccion`:
+`{"id": 12, "asignacion_id": 3, "ts": "2026-11-28T23:45:00Z"}`
 
 Estados: verde 0–69, amarillo 70–89, rojo 90–100. Las coordenadas de los basureros
 de ejemplo son aproximadas.

@@ -6,11 +6,18 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from backend import estados
+from backend.telegram import hora_corta
 
 log = logging.getLogger("alertas")
 
 AMARILLO, ROJO = estados.AMARILLO, estados.ROJO
 SIN_COMUNICACION, SENSOR_FALLA = "sin_comunicacion", "sensor_falla"
+RECORDATORIO = "recordatorio"
+
+# Resultados de asignar_recoleccion
+CREADA, YA_PENDIENTE, YA_VACIO = "creada", "ya_pendiente", "ya_vacio"
+# Resultados de confirmar_vaciado_manual
+CONFIRMADO, YA_REGISTRADO, SIN_FALLA = "confirmado", "ya_registrado", "sin_falla"
 
 
 def ahora_utc() -> datetime:
@@ -33,7 +40,8 @@ class MotorAlertas:
                  repetir_rojo=timedelta(minutes=60),
                  limite_silencio=timedelta(minutes=30),
                  fallas_max=3,
-                 ventana_vaciado=timedelta(minutes=5)):
+                 ventana_vaciado=timedelta(minutes=5),
+                 plazo_recordatorio=timedelta(minutes=60)):
         self.db = db
         self.notificador = notificador
         self.reloj = reloj
@@ -41,6 +49,7 @@ class MotorAlertas:
         self.limite_silencio = limite_silencio
         self.fallas_max = fallas_max
         self.ventana_vaciado = ventana_vaciado
+        self.plazo_recordatorio = plazo_recordatorio
         self._lock = threading.Lock()
         self._est: dict[int, _Estado] = {}
         # Línea base: un basurero que nunca reporta se detecta 30 min tras el arranque.
@@ -64,6 +73,13 @@ class MotorAlertas:
         except Exception:
             log.exception("Falló el notificador; se continúa")
 
+    def _avisar(self, texto: str):
+        log.info("Aviso: %s", texto)
+        try:
+            self.notificador.enviar_aviso(texto)
+        except Exception:
+            log.exception("Falló el notificador; se continúa")
+
     # ---- lecturas válidas ----
     def procesar_lectura(self, basurero, lectura) -> list[str]:
         """Procesa una lectura ya validada y guardada. Devuelve tipos emitidos."""
@@ -77,17 +93,10 @@ class MotorAlertas:
             st.falla_avisada = False
 
             if estados.es_vaciado(st.nivel_previo, lectura.nivel_pct):
-                # Misma ventana de 5 min que el botón: no se duplica el registro,
-                # pero los avisos sí se reinician (la caída de nivel es real).
-                if self._vaciado_reciente(basurero.id, ahora):
-                    log.info("Vaciado automático de basurero %s omitido: ya hay "
-                             "uno en los últimos %s", basurero.id,
-                             self.ventana_vaciado)
-                else:
-                    self.db.registrar_vaciado(basurero.id, ahora.isoformat(),
-                                              origen="automatico")
-                    log.info("Vaciado detectado en basurero %s (%.1f -> %.1f)",
-                             basurero.id, st.nivel_previo, lectura.nivel_pct)
+                self._vaciado_por_sensor(basurero, ahora, st.nivel_previo,
+                                         lectura.nivel_pct)
+                # Los avisos se reinician aunque el registro se omita: la caída
+                # de nivel es real.
                 st.amarillo_avisado = False
                 st.ultimo_rojo = None
             st.nivel_previo = lectura.nivel_pct
@@ -103,7 +112,9 @@ class MotorAlertas:
                     emitidas.append(AMARILLO)
             else:  # rojo
                 st.amarillo_avisado = True  # ya pasó por amarillo; no re-avisar al bajar
-                if st.ultimo_rojo is None or ahora - st.ultimo_rojo >= self.repetir_rojo:
+                toca = (st.ultimo_rojo is None
+                        or ahora - st.ultimo_rojo >= self.repetir_rojo)
+                if toca and not self._rojo_ya_atendido(basurero.id):
                     st.ultimo_rojo = ahora
                     self._emitir(basurero, ROJO, lectura.nivel_pct, lectura.ts)
                     emitidas.append(ROJO)
@@ -120,27 +131,105 @@ class MotorAlertas:
         except ValueError:
             return False  # ts ilegible: no bloquea el registro
 
-    def hay_vaciado_reciente(self, basurero) -> bool:
-        with self._lock:
-            return self._vaciado_reciente(basurero.id, self.reloj())
+    def _registrar_vaciado(self, bid: int, ahora: datetime, origen: str,
+                           chat_id=None):
+        """Registra el vaciado y completa la asignación pendiente, si la hay.
+        Sin lock. Devuelve la asignación completada (o None), o False si no se
+        registró nada por la ventana de 5 minutos.
 
-    # ---- recolección confirmada a mano (botón de Telegram) ----
-    def registrar_recoleccion(self, basurero, chat_id) -> bool:
-        """Registra el vaciado manual y reinicia los avisos del basurero.
-        Devuelve False (sin insertar nada) si ya hay un vaciado, manual o
-        automático, en los últimos 5 minutos. Se pone nivel_previo en None para
-        que la siguiente lectura (ya vacío) no cuente como otro vaciado."""
+        La ventana no aplica con una asignación pendiente: como todo vaciado la
+        completa, una pendiente es posterior al último vaciado, así que este es
+        otro distinto. Omitirlo la dejaría pendiente para siempre."""
+        pendiente = self.db.asignacion_pendiente(bid)
+        if pendiente is None and self._vaciado_reciente(bid, ahora):
+            return False
+        vaciado_id = self.db.registrar_vaciado(bid, ahora.isoformat(), chat_id,
+                                               origen=origen)
+        if pendiente is not None:
+            self.db.completar_asignacion(pendiente.id, ahora.isoformat(), vaciado_id)
+        return pendiente
+
+    def _vaciado_por_sensor(self, basurero, ahora, antes: float, despues: float):
+        asignacion = self._registrar_vaciado(basurero.id, ahora, "automatico")
+        if asignacion is False:
+            log.info("Vaciado automático de basurero %s omitido: ya hay uno en los "
+                     "últimos %s", basurero.id, self.ventana_vaciado)
+            return
+        detalle = (f"Basurero {basurero.nombre} (#{basurero.id}), "
+                   f"de {antes:.0f} % a {despues:.0f} %")
+        if asignacion is None:
+            self._avisar(f"⚠️ Vaciado detectado sin asignación previa: {detalle}")
+            return
+        desde = datetime.fromisoformat(asignacion.ts_asignado)
+        minutos = int((ahora - desde).total_seconds() // 60)
+        unidad = "minuto" if minutos == 1 else "minutos"
+        self._avisar(f"✅ Vaciado confirmado por el sensor: {detalle}, "
+                     f"{minutos} {unidad} después de la asignación")
+
+    def _rojo_ya_atendido(self, bid: int) -> bool:
+        """Con una asignación pendiente la alerta roja no se repite. Se consulta
+        la BD para que tampoco se repita tras reiniciar el servidor."""
+        if self.db.asignacion_pendiente(bid) is None:
+            return False
+        return self.db.hay_alerta_desde(bid, ROJO,
+                                        self.db.ultimo_vaciado_ts(bid) or "")
+
+    # ---- asignaciones (botón "Enviar a recolectar") ----
+    def asignar_recoleccion(self, basurero, asignado_por: str, chat_id):
+        """Devuelve (resultado, asignación, nivel). resultado: CREADA,
+        YA_PENDIENTE o YA_VACIO. YA_VACIO: con un nivel de 40 % o menos el sensor
+        nunca podría confirmar el vaciado (botón de una alerta vieja)."""
         with self._lock:
-            ahora = self.reloj()
-            if self._vaciado_reciente(basurero.id, ahora):
-                return False
+            nivel = self.db.ultimo_nivel(basurero.id)
+            pendiente = self.db.asignacion_pendiente(basurero.id)
+            if pendiente is not None:
+                return YA_PENDIENTE, pendiente, nivel
+            if nivel is not None and nivel <= estados.SALTO_VACIADO:
+                return YA_VACIO, None, nivel
+            self.db.crear_asignacion(basurero.id, self.reloj().isoformat(),
+                                     asignado_por, chat_id)
+            return CREADA, self.db.asignacion_pendiente(basurero.id), nivel
+
+    # ---- confirmación manual (solo con el sensor en falla) ----
+    def confirmar_vaciado_manual(self, basurero, chat_id) -> str:
+        """CONFIRMADO, YA_REGISTRADO o SIN_FALLA. Se pone nivel_previo en None
+        para que la siguiente lectura (ya vacío) no cuente como otro vaciado."""
+        with self._lock:
             st = self._st(basurero.id)
-            self.db.registrar_vaciado(basurero.id, ahora.isoformat(), chat_id,
-                                      origen="manual")
+            if not st.falla_avisada:
+                return SIN_FALLA
+            if self._registrar_vaciado(basurero.id, self.reloj(), "manual",
+                                       chat_id) is False:
+                return YA_REGISTRADO
             st.amarillo_avisado = False
             st.ultimo_rojo = None
             st.nivel_previo = None
-            return True
+            return CONFIRMADO
+
+    # ---- recordatorio de pendientes ----
+    def revisar_pendientes(self) -> list[int]:
+        """Un único recordatorio por asignación pasado el plazo, si el basurero
+        sigue en amarillo o rojo. Devuelve los ids de basurero recordados."""
+        recordados = []
+        with self._lock:
+            ahora = self.reloj()
+            for a in self.db.asignaciones_pendientes():
+                desde = datetime.fromisoformat(a.ts_asignado)
+                if ahora - desde < self.plazo_recordatorio:
+                    continue
+                if self.db.hay_alerta_desde(a.basurero_id, RECORDATORIO, a.ts_asignado):
+                    continue
+                nivel = self.db.ultimo_nivel(a.basurero_id)
+                if nivel is None or estados.estado_de(nivel) == estados.VERDE:
+                    continue
+                b = self.db.obtener_basurero(a.basurero_id)
+                if b is None:
+                    continue
+                self.db.registrar_alerta(b.id, RECORDATORIO, nivel, ahora.isoformat())
+                self._avisar(f"⏰ Basurero {b.nombre} (#{b.id}) sigue pendiente de "
+                             f"recolección desde las {hora_corta(desde)}")
+                recordados.append(b.id)
+        return recordados
 
     # ---- lecturas inválidas ----
     def lectura_invalida(self, basurero) -> list[str]:
