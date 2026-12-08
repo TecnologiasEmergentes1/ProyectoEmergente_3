@@ -55,6 +55,13 @@ a menor nivel) con botones **✅ Aprobar y enviar** y **❌ Rechazar**. No se en
 aprobarla. La lógica está en `backend/agente.py` (`proponer_ruta`), con el formato de
 entrada y salida documentado para reemplazarla por una versión con LLM.
 
+### Envío de mensajes
+
+Los mensajes, ubicaciones y ediciones salen por una cola con un hilo propio, en orden, así
+que los comandos y botones no esperan a esos envíos. Ante un 429 se espera el `retry_after`;
+ante un fallo de red se reintenta 3 veces y se descarta. Con Ctrl+C el servidor intenta
+vaciar la cola durante 5 segundos como máximo. La cola vive en memoria.
+
 ## Pruebas
 
 ```powershell
