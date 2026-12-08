@@ -186,6 +186,22 @@ def test_ruta_desconocida(bot, sesion, db):
 
 
 @pytest.mark.usefixtures("llenos")
+@pytest.mark.parametrize("accion", ["aprobar", "rechazar"])
+def test_la_cuadrilla_no_puede_decidir_rutas(bot, sesion, db, publicados, accion):
+    pedir_ruta(bot, sesion)
+    antes = rutas(db)
+    sesion.llamadas.clear()
+    bot.procesar_update(boton(accion, 1, chat=CUADRILLA))
+    # solo la respuesta: no se edita el mensaje ni se quitan los botones
+    assert [(m, d["text"]) for m, d in sesion.llamadas] == [
+        ("answerCallbackQuery", "Solo el supervisor puede aprobar rutas")]
+    assert rutas(db) == antes and publicados == []
+    assert db.contar("asignaciones") == 0
+    bot.procesar_update(boton("aprobar", 1))     # el supervisor todavía puede
+    assert rutas(db)[0][1] == "aprobada"
+
+
+@pytest.mark.usefixtures("llenos")
 def test_chat_extraño_no_puede_aprobar(bot, sesion, db):
     pedir_ruta(bot, sesion)
     bot.procesar_update(boton("aprobar", 1, chat=999))

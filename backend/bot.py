@@ -269,6 +269,11 @@ class Bot:
             numero = None
         quien = (cb.get("from") or {}).get("first_name") or "un usuario"
         if accion in (ACCION_APROBAR, ACCION_RECHAZAR) and numero is not None:
+            if not self.tg.es_supervisor(chat_id):
+                # Los botones se dejan para que el supervisor pueda decidir.
+                self.tg.responder_callback(
+                    callback_id, "Solo el supervisor puede aprobar rutas")
+                return
             self._decidir_ruta(callback_id, msg, numero,
                                accion == ACCION_APROBAR, quien)
             return

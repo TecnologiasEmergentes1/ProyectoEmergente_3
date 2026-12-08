@@ -52,7 +52,8 @@ Comandos: `/estado`, `/criticos` (rojos, de mayor a menor), `/pendientes`, `/can
 
 `/ruta` propone qué basureros visitar (amarillos y rojos sin recolección pendiente, de mayor
 a menor nivel) con botones **✅ Aprobar y enviar** y **❌ Rechazar**. No se envía nada hasta
-aprobarla. La lógica está en `backend/agente.py` (`proponer_ruta`), con el formato de
+aprobarla, y solo los chats de `TELEGRAM_CHAT_ID` (supervisores) pueden aprobar o rechazar.
+La lógica está en `backend/agente.py` (`proponer_ruta`), con el formato de
 entrada y salida documentado para reemplazarla por una versión con LLM.
 
 ### Envío de mensajes
