@@ -115,7 +115,11 @@ class Telegram:
         return bool(self.token and self.chat_ids)
 
     def autorizado(self, chat_id) -> bool:
-        return str(chat_id) in self.chat_ids or str(chat_id) in self.cuadrilla_ids
+        return self.es_supervisor(chat_id) or str(chat_id) in self.cuadrilla_ids
+
+    def es_supervisor(self, chat_id) -> bool:
+        """Chats de TELEGRAM_CHAT_ID: los únicos que deciden las rutas."""
+        return str(chat_id) in self.chat_ids
 
     def _llamar(self, metodo: str, datos: dict, timeout: float | None = None,
                 ignorar_400: str | None = None, aviso_400: str | None = None,

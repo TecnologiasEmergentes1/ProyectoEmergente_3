@@ -73,7 +73,7 @@ def test_ruta_muestra_la_propuesta_con_botones(bot, sesion, db):
     enviado = pedir_ruta(bot, sesion)
     texto = enviado["text"]
     assert texto.index("1. UNAH") < texto.index("2. Parque Central")
-    assert "Nivel: 99.0%" in texto and "Ubicación: 14.08470, -87.16480" in texto
+    assert "Nivel: 99.0%" in texto and "Ubicación: 14.08200, -87.19000" in texto
     assert "Paradas: 2" in texto and "La Leona" not in texto
     [fila] = enviado["reply_markup"]["inline_keyboard"]
     assert [(b["text"], b["callback_data"]) for b in fila] == [
@@ -186,6 +186,22 @@ def test_ruta_desconocida(bot, sesion, db):
 
 
 @pytest.mark.usefixtures("llenos")
+@pytest.mark.parametrize("accion", ["aprobar", "rechazar"])
+def test_la_cuadrilla_no_puede_decidir_rutas(bot, sesion, db, publicados, accion):
+    pedir_ruta(bot, sesion)
+    antes = rutas(db)
+    sesion.llamadas.clear()
+    bot.procesar_update(boton(accion, 1, chat=CUADRILLA))
+    # solo la respuesta: no se edita el mensaje ni se quitan los botones
+    assert [(m, d["text"]) for m, d in sesion.llamadas] == [
+        ("answerCallbackQuery", "Solo el supervisor puede aprobar rutas")]
+    assert rutas(db) == antes and publicados == []
+    assert db.contar("asignaciones") == 0
+    bot.procesar_update(boton("aprobar", 1))     # el supervisor todavía puede
+    assert rutas(db)[0][1] == "aprobada"
+
+
+@pytest.mark.usefixtures("llenos")
 def test_chat_extraño_no_puede_aprobar(bot, sesion, db):
     pedir_ruta(bot, sesion)
     bot.procesar_update(boton("aprobar", 1, chat=999))
@@ -203,7 +219,7 @@ def test_minutos_en_rojo_cuentan_desde_el_inicio_de_la_racha(bot, db, reloj):
     for nivel, hora in ((95, "10:00"), (50, "11:00"), (91, "11:20"), (96, "11:50")):
         db.guardar_lectura(1, nivel, 100 - nivel, 3.7, f"2026-11-28T{hora}:00Z")
     db.guardar_lectura(2, 80, 20, 3.9, "2026-11-28T11:00:00Z")
-    d1, d2, d3 = bot._datos_para_ruta()
+    d1, d2, d3, *_ = bot._datos_para_ruta()
     assert (d1["nivel_pct"], d1["bateria_v"], d1["minutos_en_rojo"]) == (96, 3.7, 40)
     assert d2["minutos_en_rojo"] == 0 and not d2["pendiente"]
     assert (d3["nivel_pct"], d3["bateria_v"]) == (None, None)

@@ -33,6 +33,16 @@ class NotificadorFalso:
         return [t for _, t, _ in self.enviados]
 
 
+@pytest.fixture(autouse=True)
+def sin_llm(monkeypatch):
+    """Ninguna prueba usa por accidente el LLM ni la ruta configurados en el
+    entorno."""
+    for var in ("LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "LLM_TIMEOUT",
+                "RUTA_ENTRADA_LAT", "RUTA_ENTRADA_LON", "RUTA_SALIDA_LAT",
+                "RUTA_SALIDA_LON", "RUTA_DESVIO_MAX_KM"):
+        monkeypatch.delenv(var, raising=False)
+
+
 @pytest.fixture
 def db():
     d = BaseDatos(":memory:")

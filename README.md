@@ -27,6 +27,18 @@ python -m simulador.simulador --silencio 2  # el basurero 2 deja de reportar
 python -m simulador.simulador --auto-vaciar # los llenos se vacían solos
 ```
 
+### Demo de la ruta
+
+Con niveles fijos: rojos en #1 (norte), #3 (medio) y #2 (sur); #4 es un amarillo cercano que
+entra de paso y #5 uno lejano que queda fuera. Conviene usar una base nueva, porque las
+lecturas de la última hora cuentan para la velocidad de llenado:
+
+```powershell
+$env:DB_PATH="demo.db"; Remove-Item demo.db -ErrorAction SilentlyContinue
+python -m backend.main                  # servidor
+python -m simulador.simulador --demo    # en otra terminal; luego /ruta en Telegram
+```
+
 Un basurero simulado que llega a 100 % se queda lleno hasta recibir una orden de
 recolección; entonces el camión tarda de 10 a 30 s (3 a 8 con `--rapido`).
 
@@ -50,10 +62,56 @@ esas dos variables. Usa long polling (se activa solo si hay token y `TELEGRAM_CH
 
 Comandos: `/estado`, `/criticos` (rojos, de mayor a menor), `/pendientes`, `/cancelar <id_basurero>`, `/ruta`, `/ayuda`, `/start`.
 
-`/ruta` propone qué basureros visitar (amarillos y rojos sin recolección pendiente, de mayor
-a menor nivel) con botones **✅ Aprobar y enviar** y **❌ Rechazar**. No se envía nada hasta
-aprobarla. La lógica está en `backend/agente.py` (`proponer_ruta`), con el formato de
-entrada y salida documentado para reemplazarla por una versión con LLM.
+`/ruta` propone qué basureros visitar y en qué orden, con botones **✅ Aprobar y enviar** y
+**❌ Rechazar**. No se envía nada hasta aprobarla, y solo los chats de `TELEGRAM_CHAT_ID`
+(supervisores) pueden aprobar o rechazar. El mensaje muestra las paradas numeradas con nivel
+y tipo, la distancia total, los amarillos que quedan fuera y un enlace de Google Maps (que en
+la web admite unos 10 puntos).
+
+El código decide la selección y el orden (`backend/agente.py` y `backend/ruta.py`):
+
+- **Rojos** (90 % o más): entran siempre.
+- **Amarillos urgentes**: 80 % o más, o llegan al 100 % en menos de 12 horas al ritmo actual.
+- **Amarillos de paso** (el resto): se agregan de menor a mayor desvío, mientras el kilómetro
+  extra no supere `RUTA_DESVIO_MAX_KM`.
+- Verdes y basureros con recolección pendiente: nunca. Los que tienen una lectura de más de
+  30 minutos van al final.
+
+El orden es el recorrido más corto desde la entrada hasta la salida, en línea recta
+(haversine): exacto hasta 8 paradas; con más, vecino más cercano y 2-opt.
+
+#### Coordenadas de la ruta (simuladas)
+
+La ruta del camión es **simulada**. Se cambia editando estas líneas del `.env`:
+
+| Variable | Contenido |
+|---|---|
+| `RUTA_ENTRADA_LAT`, `RUTA_ENTRADA_LON` | donde empieza el camión (150 m al norte del primer basurero) |
+| `RUTA_SALIDA_LAT`, `RUTA_SALIDA_LON` | donde termina (150 m al sur del último); vacía = la entrada |
+| `RUTA_DESVIO_MAX_KM` | desvío máximo para un amarillo de paso; vacía = 0.30 |
+
+Sin entrada, `/ruta` usa el orden por nivel (todos los amarillos y rojos) y lo avisa.
+
+#### Resumen con IA (opcional)
+
+Un modelo de lenguaje de cualquier proveedor con API compatible con OpenAI
+(`POST {LLM_BASE_URL}/chat/completions`) puede redactar el resumen de la ruta ya calculada.
+No cambia el orden, no despacha ni modifica nada. Variables del `.env`:
+
+| Variable | Contenido |
+|---|---|
+| `LLM_API_KEY` | key del proveedor; vacía = sin IA |
+| `LLM_BASE_URL` | URL base, por ejemplo `https://api.groq.com/openai/v1` |
+| `LLM_MODEL` | nombre del modelo, por ejemplo `openai/gpt-oss-120b` |
+| `LLM_TIMEOUT` | segundos de espera a la conexión y a la respuesta; vacía = 10 |
+
+Se le envían las paradas en orden (id, tipo, nivel, velocidad, ubicación y antigüedad de la
+lectura), la distancia y los amarillos que quedaron fuera, y devuelve un resumen de hasta 4
+líneas. Mientras se espera la respuesta, el bot no atiende botones ni comandos.
+
+Sin key, ante timeout, error de red, HTTP 429 u otra respuesta distinta de 200, o si la
+respuesta no es válida, el resumen lo arma el código, termina en "(orden calculado sin IA)" y
+el motivo queda en el log. El orden es el mismo.
 
 ### Envío de mensajes
 
@@ -82,4 +140,4 @@ ignorar. Una cancelación se avisa además, sin retener, en
 `ciudadlimpia/basurero/{id}/cancelacion` con el mismo formato.
 
 Estados: verde 0–69, amarillo 70–89, rojo 90–100. Las coordenadas de los basureros
-de ejemplo son aproximadas.
+de ejemplo son simuladas (no son la ubicación real de esos lugares).

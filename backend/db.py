@@ -43,11 +43,14 @@ class Ruta:
     ts_decision: str | None
 
 
-# Coordenadas aproximadas de puntos reales de Tegucigalpa.
+# Coordenadas SIMULADAS en Tegucigalpa (no son la ubicación real de esos lugares).
+# El camión recorre de norte a sur la línea de longitud -87.19000.
 BASUREROS_EJEMPLO = [
-    Basurero(1, "Parque Central (Catedral)", 14.10180, -87.20650, 100.0),
-    Basurero(2, "UNAH Ciudad Universitaria", 14.08470, -87.16480, 120.0),
-    Basurero(3, "Parque La Leona", 14.10120, -87.19450, 80.0),
+    Basurero(1, "Parque Central (Catedral)", 14.11000, -87.19000, 100.0),  # norte
+    Basurero(2, "UNAH Ciudad Universitaria", 14.08200, -87.19000, 120.0),  # sur
+    Basurero(3, "Parque La Leona", 14.09600, -87.19000, 80.0),             # medio
+    Basurero(4, "Punto simulado cercano", 14.10300, -87.18861, 100.0),  # a 150 m
+    Basurero(5, "Punto simulado lejano", 14.08900, -87.18165, 100.0),   # a 900 m
 ]
 
 ESQUEMA = """
@@ -116,12 +119,12 @@ class BaseDatos:
             return nuevo_id
 
     def sembrar(self):
-        """Inserta los basureros de ejemplo si la tabla está vacía."""
-        if self._ejecutar("SELECT COUNT(*) FROM basureros")[0][0]:
-            return
+        """Inserta los basureros de ejemplo que falten. De los que ya existen solo
+        actualiza las coordenadas, para que valgan en una base creada antes."""
         with self._lock:
             self._con.executemany(
-                "INSERT INTO basureros VALUES (?,?,?,?,?)",
+                "INSERT INTO basureros VALUES (?,?,?,?,?) ON CONFLICT(id)"
+                " DO UPDATE SET lat=excluded.lat, lon=excluded.lon",
                 [(b.id, b.nombre, b.lat, b.lon, b.altura_cm)
                  for b in BASUREROS_EJEMPLO])
             self._con.commit()
@@ -225,6 +228,12 @@ class BaseDatos:
             "SELECT bateria_v FROM lecturas WHERE basurero_id=?"
             " ORDER BY id DESC LIMIT 1", (bid,))
         return f[0][0] if f else None
+
+    def lecturas_recientes(self, bid: int, limite: int = 1000) -> list[tuple[float, str]]:
+        """(nivel_pct, ts) de las últimas lecturas, de la más nueva a la más vieja."""
+        return self._ejecutar(
+            "SELECT nivel_pct, ts FROM lecturas WHERE basurero_id=?"
+            " ORDER BY id DESC LIMIT ?", (bid, limite))
 
     def inicio_racha(self, bid: int, nivel_min: float) -> str | None:
         """ts de la primera lectura de la racha actual con nivel >= nivel_min;

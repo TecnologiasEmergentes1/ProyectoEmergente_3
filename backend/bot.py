@@ -3,7 +3,7 @@
 import json
 import logging
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from backend import agente, alertas, estados
 from backend.telegram import (ACCION_APROBAR, ACCION_ENVIAR, ACCION_MANUAL,
@@ -19,6 +19,8 @@ SIN_RUTA = "No hay basureros que necesiten recolección"
 ERROR_RUTA = ("😕 No pude armar la ruta en este momento. Probá de nuevo en un rato; "
               "mientras tanto, /criticos muestra los basureros llenos.")
 MAX_RESUMEN = 1000
+VENTANA_VELOCIDAD = timedelta(minutes=60)
+TRAMO_MINIMO_S = 60  # con menos tiempo entre lecturas la velocidad es puro ruido
 COMANDOS = [
     ("estado", "Último nivel de cada basurero"),
     ("criticos", "Basureros en rojo"),
@@ -33,6 +35,79 @@ COMANDOS = [
 def _duracion(segundos: float) -> str:
     horas, minutos = divmod(int(segundos // 60), 60)
     return f"{horas} h {minutos} min" if horas else f"{minutos} min"
+
+
+def _fecha(ts: str) -> datetime:
+    """ts ISO 8601 a datetime con zona; sin zona se asume UTC."""
+    f = datetime.fromisoformat(ts)
+    return f if f.tzinfo else f.replace(tzinfo=timezone.utc)
+
+
+def _velocidad(lecturas: list[tuple[float, str]]) -> float | None:
+    """Puntos de llenado por hora desde el último vaciado, mirando como mucho
+    VENTANA_VELOCIDAD. lecturas: (nivel, ts) de la más nueva a la más vieja."""
+    if not lecturas:
+        return None
+    nivel_final, ts_final = lecturas[0]
+    fin = _fecha(ts_final)
+    nivel_inicial, inicio = nivel_final, fin
+    for nivel, ts in lecturas[1:]:
+        f = _fecha(ts)
+        if fin - f > VENTANA_VELOCIDAD or estados.es_vaciado(nivel, nivel_inicial):
+            break
+        nivel_inicial, inicio = nivel, f
+    segundos = (fin - inicio).total_seconds()
+    if segundos < TRAMO_MINIMO_S:
+        return None
+    return round((nivel_final - nivel_inicial) * 3600 / segundos, 1)
+
+
+def _tiene_coordenadas(d: dict) -> bool:
+    return d["lat"] is not None and d["lon"] is not None
+
+
+def _nivel(d: dict) -> str:
+    return "sin lecturas" if d["nivel_pct"] is None else f"{d['nivel_pct']:.1f}%"
+
+
+def _lineas_ruta(propuesta: dict, por_id: dict) -> list[str]:
+    """Paradas numeradas y distancia total."""
+    tipos = propuesta.get("tipos") or {}
+    lineas = []
+    for n, bid in enumerate(propuesta["orden"], 1):
+        d = por_id[bid]
+        tipo = f" · {tipos[bid]}" if bid in tipos else ""
+        ubicacion = (f"{d['lat']:.5f}, {d['lon']:.5f}" if _tiene_coordenadas(d)
+                     else "sin coordenadas")
+        lineas.append(f"{n}. {d['nombre']} (#{bid})\n"
+                      f"   Nivel: {_nivel(d)}{tipo}\n"
+                      f"   Ubicación: {ubicacion}")
+    km = propuesta.get("distancia_km")
+    if km is not None:
+        lineas += ["", f"Distancia total estimada: {km:.2f} km (en línea recta)"]
+    return lineas
+
+
+def _lineas_fuera(propuesta: dict, por_id: dict) -> list[str]:
+    fuera = propuesta.get("fuera") or []
+    if not fuera:
+        return []
+    lineas = ["", "Amarillos que quedan fuera:"]
+    for f in fuera:
+        d = por_id[f["id"]]
+        lineas.append(f"- {d['nombre']} (#{d['id']}), {_nivel(d)}: {f['motivo']}")
+    return lineas
+
+
+def _enlace_mapa(propuesta: dict, por_id: dict) -> str | None:
+    """Google Maps: entrada, paradas y salida. None si no hay entrada o salida."""
+    entrada, salida = propuesta.get("entrada"), propuesta.get("salida")
+    if not entrada or not salida:
+        return None
+    paradas = [(d["lat"], d["lon"]) for d in (por_id[i] for i in propuesta["orden"])
+               if _tiene_coordenadas(d)]
+    return "https://www.google.com/maps/dir/" + "/".join(
+        f"{lat:.5f},{lon:.5f}" for lat, lon in [entrada, *paradas, salida])
 
 
 class Bot:
@@ -161,19 +236,19 @@ class Bot:
         """Entrada de agente.proponer_ruta (el formato está en su docstring)."""
         ahora = self.motor.reloj()
         datos = []
-        for b, nivel, _ts in self.db.ultimas_lecturas():
-            minutos = 0
+        def minutos_desde(ts: str) -> int:
+            return max(0, int((ahora - _fecha(ts)).total_seconds() // 60))
+
+        for b, nivel, ts in self.db.ultimas_lecturas():
             desde = self.db.inicio_racha(b.id, estados.UMBRAL_ROJO)
-            if desde is not None:
-                inicio = datetime.fromisoformat(desde)
-                if inicio.tzinfo is None:
-                    inicio = inicio.replace(tzinfo=timezone.utc)
-                minutos = max(0, int((ahora - inicio).total_seconds() // 60))
+            minutos = 0 if desde is None else minutos_desde(desde)
             datos.append({
                 "id": b.id, "nombre": b.nombre, "lat": b.lat, "lon": b.lon,
                 "nivel_pct": nivel, "bateria_v": self.db.ultima_bateria(b.id),
                 "minutos_en_rojo": minutos,
-                "pendiente": self.db.asignacion_pendiente(b.id) is not None})
+                "pendiente": self.db.asignacion_pendiente(b.id) is not None,
+                "antiguedad_min": None if ts is None else minutos_desde(ts),
+                "velocidad_pct_h": _velocidad(self.db.lecturas_recientes(b.id))})
         return datos
 
     def _proponer_ruta(self, chat_id) -> None:
@@ -186,25 +261,22 @@ class Bot:
                     and all(type(i) is int and i in por_id for i in orden)
                     and len(set(orden)) == len(orden)):
                 raise ValueError(f"propuesta con formato inválido: {propuesta!r}")
+            fuera = _lineas_fuera(propuesta, por_id)
+            detalle = _lineas_ruta(propuesta, por_id)
         except Exception:
             log.exception("proponer_ruta falló")
             self.tg.enviar_texto(chat_id, ERROR_RUTA)
             return
         if not orden:
-            self.tg.enviar_texto(chat_id, SIN_RUTA)
+            self.tg.enviar_texto(chat_id, "\n".join([SIN_RUTA, *fuera]))
             return
         resumen = resumen[:MAX_RESUMEN]
         ruta_id = self.db.crear_ruta(self.motor.reloj().isoformat(), orden,
                                      resumen, chat_id)
-        lineas = [f"🗺️ Ruta propuesta #{ruta_id}"]
-        for n, bid in enumerate(orden, 1):
-            d = por_id[bid]
-            nivel = ("sin lecturas" if d["nivel_pct"] is None
-                     else f"{d['nivel_pct']:.1f}%")
-            lineas.append(f"{n}. {d['nombre']} (#{bid})\n"
-                          f"   Nivel: {nivel}\n"
-                          f"   Ubicación: {d['lat']:.5f}, {d['lon']:.5f}")
-        lineas += ["", resumen]
+        lineas = [f"🗺️ Ruta propuesta #{ruta_id}", *detalle, *fuera, "", resumen]
+        enlace = _enlace_mapa(propuesta, por_id)
+        if enlace:
+            lineas += ["", enlace]
         self.tg.enviar_con_botones(chat_id, "\n".join(lineas), teclado_ruta(ruta_id))
 
     def _decidir_ruta(self, callback_id, msg, ruta_id, aprobar, quien) -> None:
@@ -269,6 +341,11 @@ class Bot:
             numero = None
         quien = (cb.get("from") or {}).get("first_name") or "un usuario"
         if accion in (ACCION_APROBAR, ACCION_RECHAZAR) and numero is not None:
+            if not self.tg.es_supervisor(chat_id):
+                # Los botones se dejan para que el supervisor pueda decidir.
+                self.tg.responder_callback(
+                    callback_id, "Solo el supervisor puede aprobar rutas")
+                return
             self._decidir_ruta(callback_id, msg, numero,
                                accion == ACCION_APROBAR, quien)
             return
