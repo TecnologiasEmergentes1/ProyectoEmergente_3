@@ -26,8 +26,9 @@ pull requests.
 - `backend/db.py` — SQLite; `BASUREROS_EJEMPLO` con las alturas.
 - `backend/agente.py` — `proponer_ruta` (reglas fijas; otro compañero la pasa a LLM).
 - `simulador/simulador.py` — sensores falsos en Python; respaldo para la demo.
-- `wokwi/` — firmware del ESP32: `sketch.ino`, `diagram.json`, `libraries.txt`.
-- `tests/` — pytest. **`python -m pytest` debe pasar completo siempre** (223 pruebas hoy).
+- `wokwi/basurero{1,2,3}/` — un proyecto Wokwi por basurero: `sketch.ino`, `diagram.json`,
+  `libraries.txt`. Guía de uso en `wokwi/README.md`.
+- `tests/` — pytest. **`python -m pytest` debe pasar completo siempre** (234 pruebas hoy).
 
 ## Contrato MQTT (no cambiarlo: el servidor rechaza otro formato)
 
@@ -46,13 +47,17 @@ Tema: `{prefijo}/basurero/{id}/nivel`. Mensaje:
 Alturas en la BD (el firmware usa la misma en `ALTURA_CM`): basurero 1 → 100 cm,
 2 → 120 cm, 3 → 80 cm.
 
-## Firmware Wokwi (`wokwi/sketch.ino`)
+## Firmware Wokwi (`wokwi/basurero*/sketch.ino`)
 
 - Wokwi-GUEST (canal 6), NTP con `configTime`, WiFi + PubSubClient + ArduinoJson.
 - Constantes arriba: `BASURERO_ID`, `ALTURA_CM`, `MQTT_PREFIJO`, `INTERVALO_MS`.
-  Para los basureros 2 y 3 se duplica el proyecto y se cambian `BASURERO_ID` y `ALTURA_CM`.
+  Los tres sketches son idénticos salvo `BASURERO_ID` y `ALTURA_CM`: un cambio se copia a
+  los tres. `tests/test_wokwi.py` verifica eso, las alturas de la BD, los umbrales y el margen.
 - Pines: TRIG 5, ECHO 18, potenciómetro de batería en GPIO 34 (ADC1; el ADC2 no anda con
-  Wi-Fi), LEDs 25/26/27 verde/amarillo/rojo.
+  Wi-Fi), LEDs 25/26/27 verde/amarillo/rojo, LED azul 32 (recolección pendiente).
+- Se suscribe a `recoleccion` y `cancelacion`: orden retenida → azul encendido; mensaje
+  vacío o cancelación de esa asignación → apagado. Con falla (sin eco o distancia >
+  altura + 5) parpadea el rojo.
 - El nivel se limita a 0–100 pero la distancia se envía real; sin eco se manda `-1`.
   Así la prueba de «falla de sensor» funciona con el deslizante > altura + 5 cm.
 - Reconexión de Wi-Fi/MQTT sin bloquear. Id de cliente MQTT con sufijo aleatorio: en

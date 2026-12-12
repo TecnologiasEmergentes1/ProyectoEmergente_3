@@ -3,6 +3,15 @@
 // simulador de Python:
 //   {"id":1,"nivel_pct":72.5,"distancia_cm":27.5,"bateria_v":3.9,"ts":"2026-12-08T03:00:00Z"}
 // Si el formato cambia, el servidor rechaza la lectura.
+//
+// Escucha las órdenes del servidor:
+//   {prefijo}/basurero/{id}/recoleccion  (retenida) {"id":1,"asignacion_id":3,"ts":"..."}
+//                                        vacía = ya no hay orden pendiente
+//   {prefijo}/basurero/{id}/cancelacion  mismo formato, sin retener
+// Con una orden pendiente se enciende el LED azul.
+//
+// Los proyectos wokwi/basurero1..3 comparten este archivo: solo cambian
+// BASURERO_ID y ALTURA_CM (tests/test_wokwi.py lo verifica).
 
 #include <WiFi.h>
 #include <PubSubClient.h>
@@ -10,10 +19,9 @@
 #include <time.h>
 
 // ================= Configuración de cada basurero =================
-// Para los basureros 2 y 3: duplicar el proyecto y cambiar estas dos líneas.
 // ALTURA_CM debe ser igual a altura_cm en backend/db.py: 1 -> 100, 2 -> 120, 3 -> 80.
-const int BASURERO_ID = 1;
-const float ALTURA_CM = 100.0;
+const int BASURERO_ID = 2;
+const float ALTURA_CM = 120.0;
 
 // Debe coincidir con MQTT_PREFIJO del servidor. Mientras el servidor no tenga
 // prefijo configurable, usa "ciudadlimpia".
@@ -35,24 +43,73 @@ const int PIN_BATERIA = 34;  // ADC1: el ADC2 no funciona con el Wi-Fi activo
 const int PIN_LED_VERDE = 25;
 const int PIN_LED_AMARILLO = 26;
 const int PIN_LED_ROJO = 27;
+const int PIN_LED_AZUL = 32;  // recolección pendiente
 
 // Mismos umbrales que backend/estados.py
 const float UMBRAL_AMARILLO = 70.0;
 const float UMBRAL_ROJO = 90.0;
+// Mismo margen que backend/validacion.py: más allá, el servidor rechaza la lectura.
+const float MARGEN_DISTANCIA_CM = 5.0;
 
 const float BATERIA_MIN_V = 3.0;
 const float BATERIA_MAX_V = 4.2;
 const unsigned long ECO_TIMEOUT_US = 30000;  // ~5 m; más allá, sin eco
+const unsigned long PARPADEO_MS = 400;       // LED rojo cuando el sensor falla
 const time_t HORA_VALIDA = 1700000000;       // antes de esto, NTP no sincronizó
 
 WiFiClient red;
 PubSubClient mqtt(red);
 char topico[96];
+char topicoRecoleccion[96];
+char topicoCancelacion[96];
 unsigned long ultimaMedicion = 0;
 unsigned long ultimoIntentoWifi = 0;
 unsigned long ultimoIntentoMqtt = 0;
 bool wifiAvisado = false;
 bool ntpIniciado = false;
+
+// Estado que muestran los LEDs (se refresca en cada vuelta de loop).
+float nivelActual = 0;
+bool sensorConFalla = false;
+long asignacionPendiente = 0;  // 0 = sin orden de recolección
+
+// ---------- Órdenes del servidor ----------
+void recibirOrden(char* tema, byte* datos, unsigned int largo) {
+  bool esRecoleccion = strcmp(tema, topicoRecoleccion) == 0;
+  bool esCancelacion = strcmp(tema, topicoCancelacion) == 0;
+  if (!esRecoleccion && !esCancelacion) return;
+
+  // Mensaje vacío en recoleccion: el servidor borró la orden retenida
+  // (vaciado registrado o asignación cancelada).
+  if (largo == 0) {
+    if (esRecoleccion && asignacionPendiente != 0) {
+      Serial.printf("Orden %ld terminada\n", asignacionPendiente);
+      asignacionPendiente = 0;
+    }
+    return;
+  }
+
+  JsonDocument doc;
+  if (deserializeJson(doc, datos, largo)) {
+    Serial.println("Orden ignorada: JSON inválido");
+    return;
+  }
+  if (doc["id"] != BASURERO_ID || !doc["asignacion_id"].is<long>()) {
+    Serial.println("Orden ignorada: no es para este basurero");
+    return;
+  }
+  long asignacion = doc["asignacion_id"];
+
+  if (esRecoleccion) {
+    if (asignacion != asignacionPendiente) {
+      asignacionPendiente = asignacion;
+      Serial.printf("RECOLECCIÓN PENDIENTE: asignación %ld\n", asignacion);
+    }
+  } else if (asignacion == asignacionPendiente) {
+    asignacionPendiente = 0;
+    Serial.printf("Asignación %ld cancelada\n", asignacion);
+  }
+}
 
 // ---------- Wi-Fi y MQTT sin bloquear ----------
 void asegurarWifi() {
@@ -88,6 +145,9 @@ void asegurarMqtt() {
   Serial.print("Conectando MQTT... ");
   if (mqtt.connect(clienteId)) {
     Serial.println("listo");
+    // Al suscribirse llega la orden retenida, si hay una pendiente.
+    mqtt.subscribe(topicoRecoleccion);
+    mqtt.subscribe(topicoCancelacion);
   } else {
     Serial.print("falló, estado ");
     Serial.println(mqtt.state());
@@ -117,10 +177,20 @@ float calcularNivel(float distancia) {
   return constrain((ALTURA_CM - distancia) / ALTURA_CM * 100.0, 0.0, 100.0);
 }
 
-void actualizarLeds(float nivel, bool falla) {
-  digitalWrite(PIN_LED_VERDE, !falla && nivel < UMBRAL_AMARILLO);
-  digitalWrite(PIN_LED_AMARILLO, !falla && nivel >= UMBRAL_AMARILLO && nivel < UMBRAL_ROJO);
-  digitalWrite(PIN_LED_ROJO, !falla && nivel >= UMBRAL_ROJO);
+// Verde/amarillo/rojo según el nivel. Con falla del sensor (sin eco o distancia
+// que el servidor rechaza) solo parpadea el rojo. Azul: recolección pendiente.
+void actualizarLeds() {
+  if (sensorConFalla) {
+    bool encendido = (millis() / PARPADEO_MS) % 2 == 0;
+    digitalWrite(PIN_LED_VERDE, LOW);
+    digitalWrite(PIN_LED_AMARILLO, LOW);
+    digitalWrite(PIN_LED_ROJO, encendido);
+  } else {
+    digitalWrite(PIN_LED_VERDE, nivelActual < UMBRAL_AMARILLO);
+    digitalWrite(PIN_LED_AMARILLO, nivelActual >= UMBRAL_AMARILLO && nivelActual < UMBRAL_ROJO);
+    digitalWrite(PIN_LED_ROJO, nivelActual >= UMBRAL_ROJO);
+  }
+  digitalWrite(PIN_LED_AZUL, asignacionPendiente != 0);
 }
 
 bool horaUtc(char* destino, size_t largo) {
@@ -140,14 +210,16 @@ double redondear(double valor, int decimales) {
 // ---------- Ciclo de medición ----------
 void medirYPublicar() {
   float distancia = medirDistancia();
-  bool falla = distancia < 0;
-  float nivel = falla ? 0 : calcularNivel(distancia);
+  bool sinEco = distancia < 0;
+  sensorConFalla = sinEco || distancia > ALTURA_CM + MARGEN_DISTANCIA_CM;
+  nivelActual = sinEco ? 0 : calcularNivel(distancia);
   float bateria = leerBateria();
-  actualizarLeds(nivel, falla);
 
-  Serial.printf("Basurero %d: distancia %.1f cm, nivel %.1f %%, batería %.2f V%s\n",
-                BASURERO_ID, distancia, nivel, bateria,
-                falla ? " (SENSOR SIN RESPUESTA)" : "");
+  Serial.printf("Basurero %d: distancia %.1f cm, nivel %.1f %%, batería %.2f V%s%s\n",
+                BASURERO_ID, distancia, nivelActual, bateria,
+                sinEco ? " (SENSOR SIN RESPUESTA)"
+                       : (sensorConFalla ? " (DISTANCIA FUERA DE RANGO)" : ""),
+                asignacionPendiente != 0 ? " [recolección pendiente]" : "");
 
   char ts[25];
   if (!horaUtc(ts, sizeof(ts))) {
@@ -161,9 +233,10 @@ void medirYPublicar() {
 
   JsonDocument doc;
   doc["id"] = BASURERO_ID;
-  doc["nivel_pct"] = redondear(nivel, 1);
-  // Sin eco se manda -1: el servidor la rechaza y, a la 3.ª seguida, avisa
-  // "sensor con falla". Callar haría que solo llegara "sin comunicación".
+  doc["nivel_pct"] = redondear(nivelActual, 1);
+  // Con falla se publica igual: el servidor rechaza la lectura y, a la 3.ª
+  // seguida, avisa "sensor con falla". Callar haría que solo llegara
+  // "sin comunicación". Sin eco se manda -1.
   doc["distancia_cm"] = redondear(distancia, 1);
   doc["bateria_v"] = redondear(bateria, 2);
   doc["ts"] = ts;
@@ -181,14 +254,20 @@ void setup() {
   pinMode(PIN_LED_VERDE, OUTPUT);
   pinMode(PIN_LED_AMARILLO, OUTPUT);
   pinMode(PIN_LED_ROJO, OUTPUT);
+  pinMode(PIN_LED_AZUL, OUTPUT);
   analogReadResolution(12);
 
   snprintf(topico, sizeof(topico), "%s/basurero/%d/nivel", MQTT_PREFIJO, BASURERO_ID);
+  snprintf(topicoRecoleccion, sizeof(topicoRecoleccion), "%s/basurero/%d/recoleccion",
+           MQTT_PREFIJO, BASURERO_ID);
+  snprintf(topicoCancelacion, sizeof(topicoCancelacion), "%s/basurero/%d/cancelacion",
+           MQTT_PREFIJO, BASURERO_ID);
   Serial.printf("Ciudad Limpia - basurero %d (altura %.0f cm), tópico %s\n",
                 BASURERO_ID, ALTURA_CM, topico);
 
   WiFi.mode(WIFI_STA);
   mqtt.setServer(MQTT_HOST, MQTT_PUERTO);
+  mqtt.setCallback(recibirOrden);
   mqtt.setSocketTimeout(5);  // que un broker caído no frene el ciclo mucho tiempo
 }
 
@@ -203,5 +282,6 @@ void loop() {
     ultimaMedicion = millis();
     medirYPublicar();
   }
+  actualizarLeds();
   delay(10);
 }
