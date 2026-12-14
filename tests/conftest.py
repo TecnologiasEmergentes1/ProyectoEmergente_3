@@ -39,7 +39,9 @@ def sin_llm(monkeypatch):
     entorno."""
     for var in ("LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "LLM_TIMEOUT",
                 "RUTA_ENTRADA_LAT", "RUTA_ENTRADA_LON", "RUTA_SALIDA_LAT",
-                "RUTA_SALIDA_LON", "RUTA_DESVIO_MAX_KM"):
+                "RUTA_SALIDA_LON", "RUTA_DESVIO_MAX_KM", "AGENTE_PROACTIVO",
+                "AGENTE_MIN_ROJOS", "AGENTE_COOLDOWN_MIN", "AGENTE_HORA_FIJA",
+                "AGENTE_REVISION_SEG"):
         monkeypatch.delenv(var, raising=False)
 
 

@@ -1,11 +1,12 @@
 """Bot interactivo de Telegram por long polling: botones "Enviar a recolectar" y
-"Confirmar vaciado manual", rutas (/ruta) y comandos. Solo atiende a los chats autorizados."""
+"Confirmar vaciado manual", rutas (/ruta), preguntas (/pregunta) y comandos. Solo
+atiende a los chats autorizados."""
 import json
 import logging
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
-from backend import agente, alertas, estados
+from backend import agente, alertas, datos, estados, preguntas, prediccion
 from backend.telegram import (ACCION_APROBAR, ACCION_ENVIAR, ACCION_MANUAL,
                               ACCION_RECHAZAR, ACCION_VIEJA, hora_corta,
                               hora_local, teclado_ruta)
@@ -19,14 +20,16 @@ SIN_RUTA = "No hay basureros que necesiten recolección"
 ERROR_RUTA = ("😕 No pude armar la ruta en este momento. Probá de nuevo en un rato; "
               "mientras tanto, /criticos muestra los basureros llenos.")
 MAX_RESUMEN = 1000
-VENTANA_VELOCIDAD = timedelta(minutes=60)
-TRAMO_MINIMO_S = 60  # con menos tiempo entre lecturas la velocidad es puro ruido
+SOLO_SUPERVISOR = "Solo el supervisor puede usar /pregunta"
+USO_PREGUNTA = "Uso: /pregunta <texto>"
+OCUPADO = "Todavía estoy respondiendo tu pregunta anterior"
 COMANDOS = [
     ("estado", "Último nivel de cada basurero"),
     ("criticos", "Basureros en rojo"),
     ("pendientes", "Recolecciones pendientes"),
     ("cancelar", "Cancelar una recolección: /cancelar <id_basurero>"),
     ("ruta", "Proponer una ruta de recolección"),
+    ("pregunta", "Preguntar al agente (supervisor): /pregunta <texto>"),
     ("ayuda", "Cómo usar el bot"),
     ("start", "Iniciar el bot"),
 ]
@@ -37,31 +40,6 @@ def _duracion(segundos: float) -> str:
     return f"{horas} h {minutos} min" if horas else f"{minutos} min"
 
 
-def _fecha(ts: str) -> datetime:
-    """ts ISO 8601 a datetime con zona; sin zona se asume UTC."""
-    f = datetime.fromisoformat(ts)
-    return f if f.tzinfo else f.replace(tzinfo=timezone.utc)
-
-
-def _velocidad(lecturas: list[tuple[float, str]]) -> float | None:
-    """Puntos de llenado por hora desde el último vaciado, mirando como mucho
-    VENTANA_VELOCIDAD. lecturas: (nivel, ts) de la más nueva a la más vieja."""
-    if not lecturas:
-        return None
-    nivel_final, ts_final = lecturas[0]
-    fin = _fecha(ts_final)
-    nivel_inicial, inicio = nivel_final, fin
-    for nivel, ts in lecturas[1:]:
-        f = _fecha(ts)
-        if fin - f > VENTANA_VELOCIDAD or estados.es_vaciado(nivel, nivel_inicial):
-            break
-        nivel_inicial, inicio = nivel, f
-    segundos = (fin - inicio).total_seconds()
-    if segundos < TRAMO_MINIMO_S:
-        return None
-    return round((nivel_final - nivel_inicial) * 3600 / segundos, 1)
-
-
 def _tiene_coordenadas(d: dict) -> bool:
     return d["lat"] is not None and d["lon"] is not None
 
@@ -70,7 +48,7 @@ def _nivel(d: dict) -> str:
     return "sin lecturas" if d["nivel_pct"] is None else f"{d['nivel_pct']:.1f}%"
 
 
-def _lineas_ruta(propuesta: dict, por_id: dict) -> list[str]:
+def _lineas_ruta(propuesta: dict, por_id: dict, ahora: datetime) -> list[str]:
     """Paradas numeradas y distancia total."""
     tipos = propuesta.get("tipos") or {}
     lineas = []
@@ -79,8 +57,11 @@ def _lineas_ruta(propuesta: dict, por_id: dict) -> list[str]:
         tipo = f" · {tipos[bid]}" if bid in tipos else ""
         ubicacion = (f"{d['lat']:.5f}, {d['lon']:.5f}" if _tiene_coordenadas(d)
                      else "sin coordenadas")
+        llenado = prediccion.texto_prediccion(
+            d["nivel_pct"], d["velocidad_pct_h"], ahora)
+        llenado = f"   Llenado: {llenado}\n" if llenado else ""
         lineas.append(f"{n}. {d['nombre']} (#{bid})\n"
-                      f"   Nivel: {_nivel(d)}{tipo}\n"
+                      f"   Nivel: {_nivel(d)}{tipo}\n{llenado}"
                       f"   Ubicación: {ubicacion}")
     km = propuesta.get("distancia_km")
     if km is not None:
@@ -115,18 +96,23 @@ class Bot:
         self.tg, self.db, self.motor = tg, db, motor
         self._rechazados: set = set()  # chats a los que ya se les respondió
         self.esperas = esperas  # segundos entre reintentos; el último se mantiene
+        self._lock_ruta = threading.Lock()  # /ruta y el agente proactivo
+        self._preguntando: dict = {}  # chat -> hilo de su /pregunta en curso
         self._offset: int | None = None
 
     # ---- comandos ----
     def texto_estado(self) -> str:
         lineas = ["Estado de los basureros:"]
+        ahora = self.motor.reloj()
         for b, nivel, ts in self.db.ultimas_lecturas():
             if nivel is None:
                 lineas.append(f"⚪ {b.nombre} (#{b.id}): sin lecturas")
             else:
                 est = estados.estado_de(nivel)
                 lineas.append(f"{_ICONO[est]} {b.nombre} (#{b.id}): {nivel:.1f}% "
-                              f"- {est.upper()} (últ. lectura {hora_local(ts)})")
+                              f"- {est.upper()} (últ. lectura {hora_local(ts)})\n"
+                              f"   Llenado: "
+                              f"{datos.prediccion_de(self.db, b.id, nivel, ahora)}")
         return "\n".join(lineas)
 
     def texto_criticos(self) -> str:
@@ -201,6 +187,10 @@ class Bot:
         if comando == "/cancelar":
             self._cancelar(chat_id, args, msg)
             return
+        if comando == "/pregunta":
+            partes = texto.split(maxsplit=1)
+            self._pregunta(chat_id, partes[1] if len(partes) > 1 else "")
+            return
         respuestas = {
             "/estado": self.texto_estado, "/criticos": self.texto_criticos,
             "/pendientes": self.texto_pendientes, "/ayuda": self.texto_ayuda,
@@ -231,53 +221,87 @@ class Bot:
         self.tg.enviar_aviso(f"❌ Recolección cancelada por {quien}: Basurero "
                              f"{nombre}, enviada a las {hora}")
 
+    # ---- preguntas ----
+    def _pregunta(self, chat_id, pregunta: str) -> None:
+        if not self.tg.es_supervisor(chat_id):
+            self.tg.enviar_texto(chat_id, SOLO_SUPERVISOR)
+            return
+        if not pregunta:
+            self.tg.enviar_texto(chat_id, USO_PREGUNTA)
+            return
+        anterior = self._preguntando.get(chat_id)
+        if anterior is not None and anterior.is_alive():
+            self.tg.enviar_texto(chat_id, OCUPADO)
+            return
+
+        def contestar():
+            self.tg.enviar_texto(
+                chat_id, preguntas.responder(pregunta, self.db, self.motor.reloj))
+
+        # En otro hilo: los botones y comandos siguen respondiendo.
+        hilo = threading.Thread(target=contestar, name="pregunta", daemon=True)
+        self._preguntando[chat_id] = hilo
+        hilo.start()
+
+    def esperar_preguntas(self, plazo: float = 5) -> None:
+        for hilo in list(self._preguntando.values()):
+            hilo.join(plazo)
+
     # ---- rutas ----
     def _datos_para_ruta(self) -> list[dict]:
-        """Entrada de agente.proponer_ruta (el formato está en su docstring)."""
-        ahora = self.motor.reloj()
-        datos = []
-        def minutos_desde(ts: str) -> int:
-            return max(0, int((ahora - _fecha(ts)).total_seconds() // 60))
+        return datos.basureros(self.db, self.motor.reloj())
 
-        for b, nivel, ts in self.db.ultimas_lecturas():
-            desde = self.db.inicio_racha(b.id, estados.UMBRAL_ROJO)
-            minutos = 0 if desde is None else minutos_desde(desde)
-            datos.append({
-                "id": b.id, "nombre": b.nombre, "lat": b.lat, "lon": b.lon,
-                "nivel_pct": nivel, "bateria_v": self.db.ultima_bateria(b.id),
-                "minutos_en_rojo": minutos,
-                "pendiente": self.db.asignacion_pendiente(b.id) is not None,
-                "antiguedad_min": None if ts is None else minutos_desde(ts),
-                "velocidad_pct_h": _velocidad(self.db.lecturas_recientes(b.id))})
-        return datos
+    def preparar_ruta(self, basureros: list[dict]) -> dict:
+        """Propuesta validada y lista para enviar; lanza si proponer_ruta falla o
+        responde mal. No guarda ni envía nada."""
+        propuesta = agente.proponer_ruta(basureros)
+        orden, resumen = propuesta["orden"], propuesta["resumen"]
+        por_id = {d["id"]: d for d in basureros}
+        if not (isinstance(orden, list) and isinstance(resumen, str)
+                and all(type(i) is int and i in por_id for i in orden)
+                and len(set(orden)) == len(orden)):
+            raise ValueError(f"propuesta con formato inválido: {propuesta!r}")
+        return {
+            "orden": orden, "resumen": resumen[:MAX_RESUMEN],
+            "fuera": _lineas_fuera(propuesta, por_id),
+            "paradas": _lineas_ruta(propuesta, por_id, self.motor.reloj()),
+            "enlace": _enlace_mapa(propuesta, por_id) if orden else None,
+            "detalle": {
+                "colores": {str(i): estados.estado_de(por_id[i]["nivel_pct"])
+                            for i in orden if por_id[i]["nivel_pct"] is not None},
+                "fuera": propuesta.get("fuera") or []}}
+
+    def enviar_propuesta(self, preparada: dict, chats, chat_id, encabezado: str = "",
+                         condicion=None) -> int | None:
+        """Guarda la ruta como pendiente y la manda a chats con los botones.
+        condicion() se evalúa bajo el lock; si es False no se guarda ni se envía."""
+        with self._lock_ruta:
+            if condicion is not None and not condicion():
+                return None
+            ruta_id = self.db.crear_ruta(
+                self.motor.reloj().isoformat(), preparada["orden"],
+                preparada["resumen"], chat_id, preparada["detalle"])
+        lineas = [f"🗺️ Ruta propuesta #{ruta_id}", *preparada["paradas"],
+                  *preparada["fuera"], "", preparada["resumen"]]
+        if encabezado:
+            lineas.insert(0, encabezado)
+        if preparada["enlace"]:
+            lineas += ["", preparada["enlace"]]
+        for chat in chats:
+            self.tg.enviar_con_botones(chat, "\n".join(lineas), teclado_ruta(ruta_id))
+        return ruta_id
 
     def _proponer_ruta(self, chat_id) -> None:
         try:
-            datos = self._datos_para_ruta()
-            propuesta = agente.proponer_ruta(datos)
-            orden, resumen = propuesta["orden"], propuesta["resumen"]
-            por_id = {d["id"]: d for d in datos}
-            if not (isinstance(orden, list) and isinstance(resumen, str)
-                    and all(type(i) is int and i in por_id for i in orden)
-                    and len(set(orden)) == len(orden)):
-                raise ValueError(f"propuesta con formato inválido: {propuesta!r}")
-            fuera = _lineas_fuera(propuesta, por_id)
-            detalle = _lineas_ruta(propuesta, por_id)
+            preparada = self.preparar_ruta(self._datos_para_ruta())
         except Exception:
             log.exception("proponer_ruta falló")
             self.tg.enviar_texto(chat_id, ERROR_RUTA)
             return
-        if not orden:
-            self.tg.enviar_texto(chat_id, "\n".join([SIN_RUTA, *fuera]))
+        if not preparada["orden"]:
+            self.tg.enviar_texto(chat_id, "\n".join([SIN_RUTA, *preparada["fuera"]]))
             return
-        resumen = resumen[:MAX_RESUMEN]
-        ruta_id = self.db.crear_ruta(self.motor.reloj().isoformat(), orden,
-                                     resumen, chat_id)
-        lineas = [f"🗺️ Ruta propuesta #{ruta_id}", *detalle, *fuera, "", resumen]
-        enlace = _enlace_mapa(propuesta, por_id)
-        if enlace:
-            lineas += ["", enlace]
-        self.tg.enviar_con_botones(chat_id, "\n".join(lineas), teclado_ruta(ruta_id))
+        self.enviar_propuesta(preparada, [chat_id], chat_id)
 
     def _decidir_ruta(self, callback_id, msg, ruta_id, aprobar, quien) -> None:
         ahora = self.motor.reloj()

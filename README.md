@@ -60,7 +60,8 @@ esas dos variables. Usa long polling (se activa solo si hay token y `TELEGRAM_CH
    Con una asignación pendiente, un nivel de 15 % o menos también cuenta como vaciado.
 4. Solo si el sensor está en falla, la alerta trae **Confirmar vaciado manual**.
 
-Comandos: `/estado`, `/criticos` (rojos, de mayor a menor), `/pendientes`, `/cancelar <id_basurero>`, `/ruta`, `/ayuda`, `/start`.
+Comandos: `/estado`, `/criticos` (rojos, de mayor a menor), `/pendientes`, `/cancelar <id_basurero>`, `/ruta`,
+`/pregunta <texto>`, `/ayuda`, `/start`.
 
 `/ruta` propone qué basureros visitar y en qué orden, con botones **✅ Aprobar y enviar** y
 **❌ Rechazar**. No se envía nada hasta aprobarla, y solo los chats de `TELEGRAM_CHAT_ID`
@@ -112,6 +113,65 @@ líneas. Mientras se espera la respuesta, el bot no atiende botones ni comandos.
 Sin key, ante timeout, error de red, HTTP 429 u otra respuesta distinta de 200, o si la
 respuesta no es válida, el resumen lo arma el código, termina en "(orden calculado sin IA)" y
 el motivo queda en el log. El orden es el mismo.
+
+### Predicción de llenado
+
+Las alertas amarillas y rojas, `/estado` y cada parada de `/ruta` muestran cuánto falta para
+el 100 %, por ejemplo `Llenado: se llena en ~3 h (16:30)`:
+
+- Tiempo = `(100 - nivel) / velocidad`. La velocidad son los puntos por hora de la última hora,
+  contados desde el último vaciado.
+- La hora es la de Honduras (UTC-6 fijo, sin horario de verano) en 24 horas; lleva la fecha
+  (`29/11 09:30`) si no es de hoy.
+- Con menos de 0.5 puntos por hora, o sin datos suficientes: `sin llenado notable`. Con 100 %:
+  `lleno`. Sin lecturas no se muestra nada.
+- Si la última lectura es vieja, la estimación también lo es: mirá la hora de la lectura.
+
+### Agente proactivo (opcional)
+
+Con `AGENTE_PROACTIVO=1`, un hilo revisa los datos cada cierto tiempo y manda **solo a
+`TELEGRAM_CHAT_ID`** una ruta marcada como «🤖 Propuesta automática», calculada y guardada
+igual que la de `/ruta` y con los mismos botones. No despacha nada: decide el supervisor. Si la
+IA falla, el resumen es el de respaldo.
+
+| Variable | Contenido |
+|---|---|
+| `AGENTE_PROACTIVO` | `1` para activarlo; por defecto `0` |
+| `AGENTE_MIN_ROJOS` | rojos sin recolección pendiente que lo disparan; por defecto 2 |
+| `AGENTE_COOLDOWN_MIN` | minutos mínimos desde la última propuesta; por defecto 30 |
+| `AGENTE_HORA_FIJA` | `HH:MM` de Honduras para proponer una vez al día; vacía = no |
+| `AGENTE_REVISION_SEG` | cada cuántos segundos revisa; por defecto 60 |
+
+No propone si:
+
+- hay **cualquier** ruta pendiente (también una pedida con `/ruta`, por vieja que sea: hay que
+  aprobarla o rechazarla);
+- no pasó el `AGENTE_COOLDOWN_MIN` desde la última ruta, automática o de `/ruta`;
+- las paradas son las mismas que las de la última ruta aprobada o rechazada y desde entonces
+  ninguna se vació ni cambió de color.
+
+Estas reglas también valen para la hora fija: si en ese momento alguna lo impide, o no hay
+paradas, ese día no se envía (queda en el log). Si el servidor arranca pasada la hora, se
+espera al día siguiente.
+
+### Preguntas al agente (`/pregunta`)
+
+Solo para los chats de `TELEGRAM_CHAT_ID`, por ejemplo `/pregunta ¿cuál se llena primero?`.
+Usa *tool calling* con el mismo `LLM_BASE_URL`, `LLM_API_KEY` y `LLM_MODEL` de abajo; el
+modelo tiene que soportar herramientas. Todas son de **solo lectura**:
+
+| Herramienta | Devuelve |
+|---|---|
+| `estado_basureros()` | nivel, color, velocidad, tiempo a 100 %, antigüedad y pendiente |
+| `detalle_basurero(id)` | últimas lecturas, vaciados y alertas de un basurero |
+| `ruta_actual()` | última ruta propuesta, paradas y amarillos fuera con su motivo |
+| `simular_ruta()` | la ruta que saldría ahora, sin guardarla ni enviarla |
+
+El agente no puede aprobar, despachar ni modificar nada. Como mucho hace 4 llamadas al modelo
+y tarda 15 segundos; responde en 6 líneas o menos. Si no puede, contesta
+«El agente no pudo responder ahora (motivo)» y el detalle queda en el log. Atiende una
+pregunta a la vez por chat, en un hilo aparte: botones y comandos siguen funcionando. La
+pregunta y los datos consultados se envían al proveedor del modelo.
 
 ### Envío de mensajes
 

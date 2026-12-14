@@ -12,7 +12,7 @@ import re
 
 import requests
 
-from backend import estados, ruta
+from backend import estados, prediccion, ruta
 
 log = logging.getLogger("agente")
 
@@ -49,7 +49,7 @@ class _SinIA(Exception):
     """No se pudo usar el modelo; el mensaje es el motivo que va al log."""
 
 
-def proponer_ruta(basureros: list[dict]) -> dict:
+def proponer_ruta(basureros: list[dict], con_ia: bool = True) -> dict:
     """Propone qué basureros visitar y en qué orden.
 
     Entrada: una lista con TODOS los basureros (también los verdes y los que ya
@@ -99,6 +99,7 @@ def proponer_ruta(basureros: list[dict]) -> dict:
     configurada entran todos los amarillos y rojos, de mayor a menor nivel.
 
     Nunca lanza por un fallo del modelo: el resumen termina en SIN_IA.
+    Con con_ia=False calcula lo mismo sin consultar al modelo.
     """
     candidatos = _orden_simple(basureros)
     entrada = _punto_env("ENTRADA")
@@ -138,7 +139,7 @@ def proponer_ruta(basureros: list[dict]) -> dict:
         return {**resultado, "resumen": resumen}
 
     try:
-        resumen = _consultar_modelo(paradas, tipos, km, fuera)
+        resumen = _consultar_modelo(paradas, tipos, km, fuera) if con_ia else None
     except _SinIA as e:
         log.warning("Ruta sin IA: %s", e)
         resumen = None
@@ -193,10 +194,7 @@ def _orden_simple(basureros: list[dict]) -> list[dict]:
 
 
 def _horas_hasta_lleno(b: dict) -> float | None:
-    velocidad = b.get("velocidad_pct_h")
-    if velocidad is None or velocidad <= 0:
-        return None
-    return (100 - b["nivel_pct"]) / velocidad
+    return prediccion.horas_hasta_lleno(b["nivel_pct"], b.get("velocidad_pct_h"))
 
 
 def _tipo(b: dict) -> str:
