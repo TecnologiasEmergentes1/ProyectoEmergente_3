@@ -13,11 +13,18 @@ from backend.bot import Bot
 from backend.cola import ColaSalida
 from backend.db import BaseDatos
 from backend.telegram import Telegram
+from backend.validacion import prefijo_mqtt
 
 log = logging.getLogger("main")
-TOPICO = "ciudadlimpia/basurero/+/nivel"
 INTERVALO_REVISION_S = 60
 PLAZO_CIERRE_S = 5
+
+
+def topico_nivel(prefijo: str | None = None) -> str:
+    return f"{prefijo or prefijo_mqtt()}/basurero/+/nivel"
+
+
+TOPICO = topico_nivel()  # compat (prefijo por defecto)
 
 
 def procesar_mensaje(topico: str, payload: bytes, db: BaseDatos,
@@ -62,6 +69,7 @@ def main():
     load_dotenv()
     host = os.getenv("MQTT_HOST", "localhost")
     puerto = int(os.getenv("MQTT_PORT", "1883"))
+    topico = topico_nivel()
     db = BaseDatos(os.getenv("DB_PATH", "ciudadlimpia.db"))
     db.sembrar()
     cola = ColaSalida().iniciar()
@@ -73,16 +81,16 @@ def main():
                     "se mostrarán en consola")
     cliente = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
 
-    def publicar(topico: str, payload: str, retain: bool):
+    def publicar(topico_pub: str, payload: str, retain: bool):
         # QoS 1: si el broker está caído, paho la envía al reconectar.
-        cliente.publish(topico, payload, qos=1, retain=retain)
+        cliente.publish(topico_pub, payload, qos=1, retain=retain)
 
     motor = MotorAlertas(db, tg, publicar=publicar)
 
     def on_connect(c, _u, _f, rc, _p=None):
         if rc == 0:
-            log.info("Conectado a MQTT %s:%s; suscrito a %s", host, puerto, TOPICO)
-            c.subscribe(TOPICO)
+            log.info("Conectado a MQTT %s:%s; suscrito a %s", host, puerto, topico)
+            c.subscribe(topico)
         else:
             log.error("Conexión MQTT rechazada: %s", rc)
 

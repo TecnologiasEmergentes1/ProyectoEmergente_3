@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 from backend import estados
 from backend.telegram import hora_corta
+from backend.validacion import prefijo_mqtt
 
 log = logging.getLogger("alertas")
 
@@ -27,12 +28,12 @@ def ahora_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def topico_recoleccion(basurero_id: int) -> str:
-    return f"ciudadlimpia/basurero/{basurero_id}/recoleccion"
+def topico_recoleccion(basurero_id: int, prefijo: str | None = None) -> str:
+    return f"{prefijo or prefijo_mqtt()}/basurero/{basurero_id}/recoleccion"
 
 
-def topico_cancelacion(basurero_id: int) -> str:
-    return f"ciudadlimpia/basurero/{basurero_id}/cancelacion"
+def topico_cancelacion(basurero_id: int, prefijo: str | None = None) -> str:
+    return f"{prefijo or prefijo_mqtt()}/basurero/{basurero_id}/cancelacion"
 
 
 def _payload_orden(asignacion, ts: datetime) -> str:

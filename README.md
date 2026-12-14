@@ -14,7 +14,10 @@ pip install -r requirements.txt
 copy .env.example .env     # y completa TELEGRAM_TOKEN / TELEGRAM_CHAT_ID (opcional)
 ```
 
-Se necesita un broker MQTT en `MQTT_HOST:MQTT_PORT` (por ejemplo [Mosquitto](https://mosquitto.org/download/)).
+Se necesita un broker MQTT en `MQTT_HOST:MQTT_PORT`. Para desarrollo se puede usar
+`broker.hivemq.com` (público, puerto 1883). En brokers públicos, usá un `MQTT_PREFIJO`
+propio (ej. `ciudadlimpia-g3-xyz`) para no chocar con otros equipos.
+Para pruebas locales también podés usar [Mosquitto](https://mosquitto.org/download/).
 Sin token de Telegram el servidor funciona igual y las alertas salen solo por consola.
 
 ## Ejecutar (desde la raíz del repo, cada uno en su terminal)
@@ -27,6 +30,12 @@ python -m simulador.simulador --falla       # el basurero 1 envía lecturas inv�
 python -m simulador.simulador --silencio 2  # el basurero 2 deja de reportar
 python -m simulador.simulador --auto-vaciar # los llenos se vacían solos
 ```
+
+### Simulador Wokwi (ESP32)
+
+Los proyectos están en `wokwi/basurero1..3/` (un proyecto por basurero). Abrí cada uno en
+[Wokwi](https://wokwi.com) (ESP32), copiá `sketch.ino`, `diagram.json` y `libraries.txt`.
+Antes de correr, verificá que `MQTT_PREFIJO` del firmware coincida con el `.env` del backend.
 
 ### Demo de la ruta
 
@@ -129,16 +138,18 @@ python -m pytest
 
 ## Contrato MQTT
 
-Tema `ciudadlimpia/basurero/{id}/nivel`, mensaje:
+El prefijo se configura con `MQTT_PREFIJO` (por defecto `ciudadlimpia`).
+
+Tema `{MQTT_PREFIJO}/basurero/{id}/nivel`, mensaje:
 `{"id": 12, "nivel_pct": 92.0, "distancia_cm": 8.0, "bateria_v": 3.9, "ts": "2026-11-28T23:40:00Z"}`
 
-Orden de recolección (la publica el servidor), tema `ciudadlimpia/basurero/{id}/recoleccion`:
+Orden de recolección (la publica el servidor), tema `{MQTT_PREFIJO}/basurero/{id}/recoleccion`:
 `{"id": 12, "asignacion_id": 3, "ts": "2026-11-28T23:45:00Z"}`
 
 La orden se publica retenida (`retain`), así la recibe quien se conecte después. Al completar
 o cancelar la asignación se borra con un mensaje vacío retenido, que el dispositivo debe
 ignorar. Una cancelación se avisa además, sin retener, en
-`ciudadlimpia/basurero/{id}/cancelacion` con el mismo formato.
+`{MQTT_PREFIJO}/basurero/{id}/cancelacion` con el mismo formato.
 
 Estados: verde 0–69, amarillo 70–89, rojo 90–100. Las coordenadas de los basureros
 de ejemplo son simuladas (no son la ubicación real de esos lugares).

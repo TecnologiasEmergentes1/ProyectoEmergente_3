@@ -181,14 +181,27 @@ def _planificar(recientes: list[dict], entrada, salida):
     return paradas + sin_coordenadas, fuera, sin_coordenadas
 
 
+def calcular_prioridad(basurero: dict) -> tuple:
+    """Prioridad de un basurero (mayor = atender primero).
+
+    Considera nivel, tiempo en rojo y batería (batería baja suma urgencia
+    porque el sensor podría dejar de reportar).
+    """
+    nivel = basurero.get("nivel_pct") or 0
+    minutos_en_rojo = basurero.get("minutos_en_rojo") or 0
+    bateria = basurero.get("bateria_v")
+    bono_bateria = 0.0 if bateria is None else max(0.0, 3.6 - float(bateria)) * 10
+    return (nivel, minutos_en_rojo, bono_bateria)
+
+
 def _orden_simple(basureros: list[dict]) -> list[dict]:
     """Amarillos y rojos sin pendiente, por nivel descendente; a igual nivel,
-    primero el que lleva más minutos en rojo."""
+    primero el que lleva más minutos en rojo y luego por batería baja."""
     elegidos = [
         b for b in basureros
         if not b["pendiente"] and b["nivel_pct"] is not None
         and estados.estado_de(b["nivel_pct"]) != estados.VERDE]
-    elegidos.sort(key=lambda b: (-b["nivel_pct"], -b["minutos_en_rojo"], b["id"]))
+    elegidos.sort(key=lambda b: (-calcular_prioridad(b)[0], -calcular_prioridad(b)[1], -calcular_prioridad(b)[2], b["id"]))
     return elegidos
 
 

@@ -1,13 +1,30 @@
 """Validación de mensajes MQTT. Sin dependencias de red ni de base de datos."""
 import json
 import math
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 from typing import Callable
 
-_TOPICO = re.compile(r"^ciudadlimpia/basurero/(\d+)/nivel$")
+PREFIJO_MQTT_POR_DEFECTO = "ciudadlimpia"
 MARGEN_DISTANCIA_CM = 5
+
+
+def prefijo_mqtt() -> str:
+    """Prefijo MQTT configurable por entorno (por defecto 'ciudadlimpia')."""
+    p = os.getenv("MQTT_PREFIJO", PREFIJO_MQTT_POR_DEFECTO).strip()
+    return p or PREFIJO_MQTT_POR_DEFECTO
+
+
+@lru_cache(maxsize=None)
+def _patron_topico(prefijo: str) -> re.Pattern[str]:
+    return re.compile(rf"^{re.escape(prefijo)}/basurero/(\d+)/nivel$")
+
+
+# Compatibilidad: patrón por defecto.
+_TOPICO = _patron_topico(PREFIJO_MQTT_POR_DEFECTO)
 
 
 class ErrorValidacion(Exception):
@@ -27,8 +44,8 @@ class Lectura:
     ts: str
 
 
-def id_desde_topico(topico: str) -> int | None:
-    m = _TOPICO.match(topico)
+def id_desde_topico(topico: str, prefijo: str | None = None) -> int | None:
+    m = _patron_topico(prefijo or prefijo_mqtt()).match(topico)
     return int(m.group(1)) if m else None
 
 

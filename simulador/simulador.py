@@ -12,22 +12,49 @@ from datetime import datetime, timezone
 from dotenv import load_dotenv
 
 from backend.db import BASUREROS_EJEMPLO
+from backend.validacion import prefijo_mqtt
 
 NIVELES_INICIALES = {1: 20.0, 2: 45.0, 3: 60.0, 4: 30.0, 5: 50.0}
 # Con --demo: tres rojos (norte, sur y medio) y dos amarillos que no son urgentes.
 NIVELES_DEMO = {1: 95.0, 2: 98.0, 3: 92.0, 4: 73.0, 5: 75.0}
 TICKS_LLENO_ANTES_DE_VACIAR = 3  # solo con --auto-vaciar
-TOPICO_ORDENES = "ciudadlimpia/basurero/+/recoleccion"
-TOPICO_CANCELACIONES = "ciudadlimpia/basurero/+/cancelacion"
-_TOPICO_ORDEN = re.compile(r"^ciudadlimpia/basurero/(\d+)/recoleccion$")
-_TOPICO_CANCELACION = re.compile(r"^ciudadlimpia/basurero/(\d+)/cancelacion$")
 ESPERA_CAMION_S = (10, 30)
 ESPERA_CAMION_RAPIDO_S = (3, 8)
 NIVEL_VACIADO = (0, 8)
 
 
-def topico(bid: int) -> str:
-    return f"ciudadlimpia/basurero/{bid}/nivel"
+def topico_nivel(bid: int, prefijo: str | None = None) -> str:
+    return f"{prefijo or prefijo_mqtt()}/basurero/{bid}/nivel"
+
+
+def topico(bid: int, prefijo: str | None = None) -> str:
+    # compat
+    return topico_nivel(bid, prefijo)
+
+
+def topico_ordenes(prefijo: str | None = None) -> str:
+    return f"{prefijo or prefijo_mqtt()}/basurero/+/recoleccion"
+
+
+def topico_cancelaciones(prefijo: str | None = None) -> str:
+    return f"{prefijo or prefijo_mqtt()}/basurero/+/cancelacion"
+
+
+def _patron_orden(prefijo: str | None = None) -> re.Pattern[str]:
+    p = re.escape(prefijo or prefijo_mqtt())
+    return re.compile(rf"^{p}/basurero/(\d+)/recoleccion$")
+
+
+def _patron_cancelacion(prefijo: str | None = None) -> re.Pattern[str]:
+    p = re.escape(prefijo or prefijo_mqtt())
+    return re.compile(rf"^{p}/basurero/(\d+)/cancelacion$")
+
+
+# Compatibilidad (prefijo por defecto)
+TOPICO_ORDENES = topico_ordenes("ciudadlimpia")
+TOPICO_CANCELACIONES = topico_cancelaciones("ciudadlimpia")
+_TOPICO_ORDEN = _patron_orden("ciudadlimpia")
+_TOPICO_CANCELACION = _patron_cancelacion("ciudadlimpia")
 
 
 def _ahora() -> str:
@@ -58,10 +85,13 @@ class Simulacion:
     de recolección (o solos al llenarse, con auto_vaciar)."""
 
     def __init__(self, rapido=False, auto_vaciar=False, reloj=time.monotonic,
-                 azar=random, demo=False):
+                 azar=random, demo=False, prefijo=None):
         self.rapido, self.auto_vaciar = rapido, auto_vaciar
         self.reloj, self.azar = reloj, azar
         self.demo = demo  # niveles fijos: solo cambian cuando pasa el camión
+        self.prefijo = prefijo or prefijo_mqtt()
+        self._re_orden = _patron_orden(self.prefijo)
+        self._re_cancelacion = _patron_cancelacion(self.prefijo)
         self.niveles = dict(NIVELES_DEMO if demo else NIVELES_INICIALES)
         self.llenos = {bid: 0 for bid in self.niveles}
         self.camiones: dict[int, float] = {}  # id -> momento en que llega
@@ -70,7 +100,7 @@ class Simulacion:
         """Devuelve los segundos que tardará el camión, o None si se ignora
         (mensaje vacío, que solo borra el retenido; tema o basurero desconocido;
         o ya hay un camión en camino)."""
-        m = _TOPICO_ORDEN.match(topico_orden)
+        m = self._re_orden.match(topico_orden)
         bid = int(m.group(1)) if m else None
         if not payload or bid not in self.niveles or bid in self.camiones:
             return None
@@ -79,9 +109,9 @@ class Simulacion:
         self.camiones[bid] = self.reloj() + espera
         return espera
 
-    def cancelar(self, topico_cancelacion: str) -> bool:
+    def cancelar(self, topico_cancelacion_msg: str) -> bool:
         """True si había un camión en camino y se da la vuelta."""
-        m = _TOPICO_CANCELACION.match(topico_cancelacion)
+        m = self._re_cancelacion.match(topico_cancelacion_msg)
         return bool(m) and self.camiones.pop(int(m.group(1)), None) is not None
 
     def avanzar(self, bid: int) -> float:
@@ -124,8 +154,9 @@ def main():
     if a.intervalo < 1:
         p.error("--intervalo debe ser >= 1 s (el ts tiene resolución de segundos)")
 
+    prefijo = prefijo_mqtt()
     sim = Simulacion(rapido=a.rapido, auto_vaciar=a.auto_vaciar,
-                     demo=a.demo)
+                     demo=a.demo, prefijo=prefijo)
     rondas = 0
     host = os.getenv("MQTT_HOST", "localhost")
     puerto = int(os.getenv("MQTT_PORT", "1883"))
@@ -133,7 +164,7 @@ def main():
 
     def on_connect(c, _u, _f, rc, _p=None):
         if rc == 0:
-            c.subscribe([(TOPICO_ORDENES, 1), (TOPICO_CANCELACIONES, 1)])
+            c.subscribe([(topico_ordenes(prefijo), 1), (topico_cancelaciones(prefijo), 1)])
 
     def on_message(_c, _u, msg):
         if sim.cancelar(msg.topic):
@@ -164,7 +195,7 @@ def main():
                     bateria = max(3.3, 4.1 - rondas * 0.002)
                     payload = mensaje_valido(b, nivel, bateria)
                     etiqueta = f"{nivel:.1f}%"
-                cli.publish(topico(b.id), payload)
+                cli.publish(topico_nivel(b.id, prefijo), payload)
                 print(f"  basurero {b.id}: {etiqueta}")
             rondas += 1
             time.sleep(a.intervalo)
