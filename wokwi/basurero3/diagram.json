@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "author": "Ciudad Limpia",
+  "editor": "wokwi",
+  "parts": [
+    { "type": "board-esp32-devkit-c-v4", "id": "esp", "top": 0, "left": 0, "attrs": {} },
+    { "type": "wokwi-hc-sr04", "id": "sonar", "top": -140, "left": 160, "attrs": { "distance": "4" } },
+    { "type": "wokwi-potentiometer", "id": "bateria", "top": -130, "left": -170, "attrs": { "value": "750" } },
+    { "type": "wokwi-led", "id": "led_verde", "top": 40, "left": 250, "attrs": { "color": "green" } },
+    { "type": "wokwi-led", "id": "led_amarillo", "top": 40, "left": 300, "attrs": { "color": "yellow" } },
+    { "type": "wokwi-led", "id": "led_rojo", "top": 40, "left": 350, "attrs": { "color": "red" } },
+    { "type": "wokwi-led", "id": "led_azul", "top": 40, "left": 400, "attrs": { "color": "blue" } },
+    { "type": "wokwi-resistor", "id": "r_verde", "top": 140, "left": 240, "rotate": 90, "attrs": { "value": "220" } },
+    { "type": "wokwi-resistor", "id": "r_amarillo", "top": 140, "left": 290, "rotate": 90, "attrs": { "value": "220" } },
+    { "type": "wokwi-resistor", "id": "r_rojo", "top": 140, "left": 340, "rotate": 90, "attrs": { "value": "220" } },
+    { "type": "wokwi-resistor", "id": "r_azul", "top": 140, "left": 390, "rotate": 90, "attrs": { "value": "220" } }
+  ],
+  "connections": [
+    [ "esp:TX", "$serialMonitor:RX", "", [] ],
+    [ "esp:RX", "$serialMonitor:TX", "", [] ],
+
+    [ "sonar:VCC", "esp:5V", "red", [] ],
+    [ "sonar:GND", "esp:GND.2", "black", [] ],
+    [ "sonar:TRIG", "esp:5", "orange", [] ],
+    [ "sonar:ECHO", "esp:18", "purple", [] ],
+
+    [ "bateria:VCC", "esp:3V3", "red", [] ],
+    [ "bateria:GND", "esp:GND.1", "black", [] ],
+    [ "bateria:SIG", "esp:34", "blue", [] ],
+
+    [ "esp:25", "r_verde:1", "green", [] ],
+    [ "r_verde:2", "led_verde:A", "green", [] ],
+    [ "led_verde:C", "esp:GND.2", "black", [] ],
+    [ "esp:26", "r_amarillo:1", "gold", [] ],
+    [ "r_amarillo:2", "led_amarillo:A", "gold", [] ],
+    [ "led_amarillo:C", "esp:GND.2", "black", [] ],
+    [ "esp:27", "r_rojo:1", "red", [] ],
+    [ "r_rojo:2", "led_rojo:A", "red", [] ],
+    [ "led_rojo:C", "esp:GND.2", "black", [] ],
+    [ "esp:32", "r_azul:1", "blue", [] ],
+    [ "r_azul:2", "led_azul:A", "blue", [] ],
+    [ "led_azul:C", "esp:GND.2", "black", [] ]
+  ],
+  "dependencies": {}
+}
