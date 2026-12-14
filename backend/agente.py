@@ -33,15 +33,18 @@ recomendás: no podés despachar camiones, asignar recolecciones ni modificar ni
 dato.
 
 Recibís un JSON con las paradas en orden de visita, la distancia total y los
-amarillos que quedaron fuera. Cada parada tiene: id, tipo, nivel_pct,
-velocidad_pct_h (puntos de llenado por hora), horas_hasta_lleno, lat, lon,
-antiguedad_min (minutos desde la última lectura) y sin_comunicacion. Un null
-significa que no se conoce.
+amarillos que quedaron fuera. Cada parada tiene: id, tipo, nivel_pct, pronostico
+(texto ya calculado sobre cuándo se llena), lat, lon, antiguedad_min (minutos desde
+la última lectura) y sin_comunicacion. Un null significa que no se conoce.
+
+No calcules ni inventes velocidades de llenado ni tiempos: si hablás de cuándo se
+llena un basurero, usá solo lo que dice su pronostico.
 
 Respondé únicamente con un objeto JSON de esta forma:
 {"resumen": "texto"}
 "resumen" va en español, en 4 líneas como máximo: explicá el orden y avisá de
-situaciones raras (sensor sin comunicación, llenado muy rápido). Nombrá los
+situaciones raras (sensor sin comunicación, llenado muy rápido según el
+pronostico). Nombrá los
 basureros como #id y no menciones ids que no estén en los datos."""
 
 
@@ -66,6 +69,7 @@ def proponer_ruta(basureros: list[dict], con_ia: bool = True) -> dict:
             "pendiente": False,         # bool: ya tiene una asignación pendiente
             "antiguedad_min": 4,        # int: edad de la última lectura, o None
             "velocidad_pct_h": 12.5,    # float: ritmo de llenado, o None
+            "pronostico": "se llena ...",  # str, o None; es lo que ve la IA
         }
 
     El nivel y la batería son los de la última lectura válida, aunque sea vieja.
@@ -277,11 +281,9 @@ def _consultar_modelo(paradas: list[dict], tipos: dict, km, fuera) -> str:
         raise _SinIA("falta LLM_BASE_URL o LLM_MODEL")
     datos = {"paradas": [], "distancia_total_km": km, "amarillos_fuera": fuera}
     for b in paradas:
-        horas = _horas_hasta_lleno(b)
         datos["paradas"].append({
             "id": b["id"], "tipo": tipos[b["id"]], "nivel_pct": b["nivel_pct"],
-            "velocidad_pct_h": b.get("velocidad_pct_h"),
-            "horas_hasta_lleno": None if horas is None else round(horas, 1),
+            "pronostico": b.get("pronostico"),
             "lat": b.get("lat"), "lon": b.get("lon"),
             "antiguedad_min": b.get("antiguedad_min"),
             "sin_comunicacion": not _es_reciente(b)})

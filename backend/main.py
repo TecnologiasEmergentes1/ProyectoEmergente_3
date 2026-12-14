@@ -68,7 +68,7 @@ def main():
     tg = Telegram(os.getenv("TELEGRAM_TOKEN", ""), os.getenv("TELEGRAM_CHAT_ID", ""),
                   cuadrilla_chat_id=os.getenv("TELEGRAM_CUADRILLA_CHAT_ID", ""),
                   cola=cola,
-                  predecir=lambda bid, nivel: datos.prediccion_de(
+                  predecir=lambda bid, nivel: datos.pronostico_de(
                       db, bid, nivel, ahora_utc()))
     if not tg.configurado:
         log.warning("TELEGRAM_TOKEN/TELEGRAM_CHAT_ID vacíos: las alertas solo "

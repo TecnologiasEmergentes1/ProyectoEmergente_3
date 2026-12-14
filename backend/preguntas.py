@@ -11,7 +11,7 @@ import time
 
 import requests
 
-from backend import agente, datos, estados, prediccion
+from backend import agente, datos, estados
 from backend.telegram import hora_local
 
 log = logging.getLogger("preguntas")
@@ -28,8 +28,9 @@ Sos un asistente que responde preguntas del supervisor sobre los basureros y sus
 rutas de recolección. Respondé en español, en 6 líneas como máximo y en texto plano.
 Usá solo datos obtenidos de las herramientas: no inventes nada; si no hay datos,
 decilo. No podés aprobar, despachar ni modificar nada: si te lo piden, explicá que
-eso lo hace el supervisor. Los niveles son porcentajes de llenado y las velocidades,
-puntos de llenado por hora."""
+eso lo hace el supervisor. Los niveles son porcentajes de llenado. No calcules ni
+inventes velocidades de llenado ni tiempos: para decir cuándo se llena un basurero
+usá solo el texto de su pronostico."""
 
 
 def _herramienta(nombre, descripcion, propiedades=None):
@@ -42,9 +43,9 @@ def _herramienta(nombre, descripcion, propiedades=None):
 
 HERRAMIENTAS = [
     _herramienta("estado_basureros",
-                 "Todos los basureros: nivel, color, velocidad de llenado, tiempo "
-                 "estimado a 100%, antigüedad de la última lectura y si tienen una "
-                 "recolección pendiente."),
+                 "Todos los basureros: nivel, color, pronóstico de llenado, "
+                 "antigüedad de la última lectura y si tienen una recolección "
+                 "pendiente."),
     _herramienta("detalle_basurero",
                  "Últimas lecturas, vaciados y alertas recientes de un basurero.",
                  {"id": {"type": "integer", "description": "id del basurero"}}),
@@ -101,16 +102,13 @@ class Herramientas:
             return {"error": "la herramienta falló"}
 
     def estado_basureros(self) -> dict:
-        ahora = self.reloj()
         filas = []
-        for b in datos.basureros(self.db, ahora):
+        for b in datos.basureros(self.db, self.reloj()):
             nivel = b["nivel_pct"]
             filas.append({
                 "id": b["id"], "nombre": b["nombre"], "nivel_pct": nivel,
                 "color": None if nivel is None else estados.estado_de(nivel),
-                "velocidad_pct_h": b["velocidad_pct_h"],
-                "tiempo_a_100": prediccion.texto_prediccion(
-                    nivel, b["velocidad_pct_h"], ahora),
+                "pronostico": b["pronostico"],
                 "antiguedad_lectura_min": b["antiguedad_min"],
                 "asignacion_pendiente": b["pendiente"]})
         return {"basureros": filas}

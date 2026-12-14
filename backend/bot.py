@@ -6,7 +6,7 @@ import logging
 import threading
 from datetime import datetime
 
-from backend import agente, alertas, datos, estados, preguntas, prediccion
+from backend import agente, alertas, datos, estados, preguntas
 from backend.telegram import (ACCION_APROBAR, ACCION_ENVIAR, ACCION_MANUAL,
                               ACCION_RECHAZAR, ACCION_VIEJA, hora_corta,
                               hora_local, teclado_ruta)
@@ -48,7 +48,7 @@ def _nivel(d: dict) -> str:
     return "sin lecturas" if d["nivel_pct"] is None else f"{d['nivel_pct']:.1f}%"
 
 
-def _lineas_ruta(propuesta: dict, por_id: dict, ahora: datetime) -> list[str]:
+def _lineas_ruta(propuesta: dict, por_id: dict) -> list[str]:
     """Paradas numeradas y distancia total."""
     tipos = propuesta.get("tipos") or {}
     lineas = []
@@ -57,11 +57,10 @@ def _lineas_ruta(propuesta: dict, por_id: dict, ahora: datetime) -> list[str]:
         tipo = f" · {tipos[bid]}" if bid in tipos else ""
         ubicacion = (f"{d['lat']:.5f}, {d['lon']:.5f}" if _tiene_coordenadas(d)
                      else "sin coordenadas")
-        llenado = prediccion.texto_prediccion(
-            d["nivel_pct"], d["velocidad_pct_h"], ahora)
-        llenado = f"   Llenado: {llenado}\n" if llenado else ""
+        pronostico = d.get("pronostico")  # el mismo texto que recibe la IA
+        pronostico = f"   Pronóstico: {pronostico}\n" if pronostico else ""
         lineas.append(f"{n}. {d['nombre']} (#{bid})\n"
-                      f"   Nivel: {_nivel(d)}{tipo}\n{llenado}"
+                      f"   Nivel: {_nivel(d)}{tipo}\n{pronostico}"
                       f"   Ubicación: {ubicacion}")
     km = propuesta.get("distancia_km")
     if km is not None:
@@ -111,8 +110,8 @@ class Bot:
                 est = estados.estado_de(nivel)
                 lineas.append(f"{_ICONO[est]} {b.nombre} (#{b.id}): {nivel:.1f}% "
                               f"- {est.upper()} (últ. lectura {hora_local(ts)})\n"
-                              f"   Llenado: "
-                              f"{datos.prediccion_de(self.db, b.id, nivel, ahora)}")
+                              f"   Pronóstico: "
+                              f"{datos.pronostico_de(self.db, b.id, nivel, ahora)}")
         return "\n".join(lineas)
 
     def texto_criticos(self) -> str:
@@ -264,7 +263,7 @@ class Bot:
         return {
             "orden": orden, "resumen": resumen[:MAX_RESUMEN],
             "fuera": _lineas_fuera(propuesta, por_id),
-            "paradas": _lineas_ruta(propuesta, por_id, self.motor.reloj()),
+            "paradas": _lineas_ruta(propuesta, por_id),
             "enlace": _enlace_mapa(propuesta, por_id) if orden else None,
             "detalle": {
                 "colores": {str(i): estados.estado_de(por_id[i]["nivel_pct"])

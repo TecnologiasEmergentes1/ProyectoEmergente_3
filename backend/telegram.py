@@ -61,7 +61,7 @@ def formatear_mensaje(basurero, tipo: str, nivel_pct: float | None, ts: str,
     if tipo in ("amarillo", "rojo"):
         lineas.append(f"Estado: {tipo.upper()}")
     if prediccion:
-        lineas.append(f"Llenado: {prediccion}")
+        lineas.append(f"Pronóstico: {prediccion}")
     lineas.append(f"Hora: {hora_local(ts)} (Tegucigalpa)")
     lineas.append(f"Ubicación: {basurero.lat:.5f}, {basurero.lon:.5f}")
     return "\n".join(lineas)
@@ -106,7 +106,7 @@ class Telegram:
         """chat_id: uno o varios separados por coma; reciben las alertas.
         cuadrilla_chat_id: reciben las órdenes de recolección (si está vacío,
         van a chat_id). El bot solo atiende a los chats de estas dos listas.
-        predecir(basurero_id, nivel_pct) -> texto de llenado para las alertas."""
+        predecir(basurero_id, nivel_pct) -> pronóstico para las alertas."""
         self.token = token
         self.chat_ids = _parsear_chats(chat_id)
         self.cuadrilla_ids = _parsear_chats(cuadrilla_chat_id) or self.chat_ids
