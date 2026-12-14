@@ -41,7 +41,7 @@ def sin_llm(monkeypatch):
                 "RUTA_ENTRADA_LAT", "RUTA_ENTRADA_LON", "RUTA_SALIDA_LAT",
                 "RUTA_SALIDA_LON", "RUTA_DESVIO_MAX_KM", "AGENTE_PROACTIVO",
                 "AGENTE_MIN_ROJOS", "AGENTE_COOLDOWN_MIN", "AGENTE_HORA_FIJA",
-                "AGENTE_REVISION_SEG"):
+                "AGENTE_REVISION_SEG", "PREDICCION_MIN_LECTURAS"):
         monkeypatch.delenv(var, raising=False)
 
 

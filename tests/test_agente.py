@@ -92,7 +92,7 @@ def test_al_modelo_va_la_ruta_ya_calculada(post):
         (1, "amarillo de paso", False), (4, "rojo", True)]
     assert datos["paradas"][0] == {
         "id": 1, "tipo": "amarillo de paso", "nivel_pct": 75,
-        "velocidad_pct_h": 1.0, "horas_hasta_lleno": 25.0,
+        "pronostico": None,
         "lat": 14.0, "lon": -87.0, "antiguedad_min": 2, "sin_comunicacion": False}
 
 
@@ -180,7 +180,7 @@ def test_el_bot_calcula_antiguedad_y_velocidad(bot, db):
     for nivel, hora in ((95, "11:00"), (10, "11:30"), (15, "11:40"), (20, "11:50")):
         leer(db, 1, nivel, hora)
     # Basurero 2: la lectura de hace más de una hora queda fuera de la ventana.
-    for nivel, hora in ((10, "09:00"), (70, "10:45"), (80, "11:15")):
+    for nivel, hora in ((10, "09:00"), (70, "10:45"), (75, "11:00"), (80, "11:15")):
         leer(db, 2, nivel, hora)
     d1, d2, d3, *_ = bot._datos_para_ruta()
     assert (d1["antiguedad_min"], d1["velocidad_pct_h"]) == (10, 30.0)

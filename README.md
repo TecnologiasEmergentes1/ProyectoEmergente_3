@@ -16,6 +16,26 @@ copy .env.example .env     # y completa TELEGRAM_TOKEN / TELEGRAM_CHAT_ID (opcio
 Se necesita un broker MQTT en `MQTT_HOST:MQTT_PORT` (por ejemplo [Mosquitto](https://mosquitto.org/download/)).
 Sin token de Telegram el servidor funciona igual y las alertas salen solo por consola.
 
+## Arranque rápido (scripts)
+
+Desde la raíz del repo, con `.venv` ya creado y el broker MQTT corriendo:
+
+```powershell
+.\iniciar.ps1          # servidor con la base normal
+.\demo.ps1             # demo: borra demo.db y abre servidor y simulador (--demo)
+.\demo.ps1 -Rapido     # igual, con llenado acelerado (--rapido)
+```
+
+**Para cerrar:** con `iniciar.ps1`, Ctrl+C en esa terminal. Con `demo.ps1` se abren dos
+ventanas: Ctrl+C en cada una y luego `exit` (o cerrar la ventana). Antes de repetir la demo,
+detené el servidor anterior; si no, `demo.db` sigue en uso y el script se detiene.
+
+Si PowerShell bloquea los scripts, este comando los permite solo en la sesión actual:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+```
+
 ## Ejecutar (desde la raíz del repo, cada uno en su terminal)
 
 ```powershell
@@ -106,7 +126,7 @@ No cambia el orden, no despacha ni modifica nada. Variables del `.env`:
 | `LLM_MODEL` | nombre del modelo, por ejemplo `openai/gpt-oss-120b` |
 | `LLM_TIMEOUT` | segundos de espera a la conexión y a la respuesta; vacía = 10 |
 
-Se le envían las paradas en orden (id, tipo, nivel, velocidad, ubicación y antigüedad de la
+Se le envían las paradas en orden (id, tipo, nivel, pronóstico, ubicación y antigüedad de la
 lectura), la distancia y los amarillos que quedaron fuera, y devuelve un resumen de hasta 4
 líneas. Mientras se espera la respuesta, el bot no atiende botones ni comandos.
 
@@ -114,18 +134,26 @@ Sin key, ante timeout, error de red, HTTP 429 u otra respuesta distinta de 200, 
 respuesta no es válida, el resumen lo arma el código, termina en "(orden calculado sin IA)" y
 el motivo queda en el log. El orden es el mismo.
 
-### Predicción de llenado
+### Pronóstico de llenado
 
 Las alertas amarillas y rojas, `/estado` y cada parada de `/ruta` muestran cuánto falta para
-el 100 %, por ejemplo `Llenado: se llena en ~3 h (16:30)`:
+el 100 %, por ejemplo `Pronóstico: se llena en ~3 h (16:30)`. La IA recibe ese mismo texto, no
+la velocidad.
 
-- Tiempo = `(100 - nivel) / velocidad`. La velocidad son los puntos por hora de la última hora,
-  contados desde el último vaciado.
-- La hora es la de Honduras (UTC-6 fijo, sin horario de verano) en 24 horas; lleva la fecha
-  (`29/11 09:30`) si no es de hoy.
-- Con menos de 0.5 puntos por hora, o sin datos suficientes: `sin llenado notable`. Con 100 %:
-  `lleno`. Sin lecturas no se muestra nada.
-- Si la última lectura es vieja, la estimación también lo es: mirá la hora de la lectura.
+La velocidad son los puntos por hora desde el último vaciado (como mucho, la última hora),
+según el `ts` de las lecturas; el tiempo es `(100 - nivel) / velocidad`.
+
+| Caso | Texto |
+|---|---|
+| nivel de 98 % o más | `ya está lleno` |
+| menos de `PREDICCION_MIN_LECTURAS` lecturas (3; mínimo 2) | `calculando (pocos datos)` |
+| velocidad menor a 0.5 puntos por hora, o negativa | `sin llenado notable` |
+| menos de 1 minuto / menos de 60 | `se llena en menos de 1 min` / `en ~N min` |
+| desde 60 minutos / más de 48 horas | `se llena en ~X h` / `en más de 2 días` |
+| más de 100 puntos por hora | antepone `llenado muy rápido:` |
+
+Lleva la hora de llegada de Honduras (UTC-6, 24 horas) y la fecha si no es hoy. Sin lecturas no
+se muestra nada. Si la última lectura es vieja, el pronóstico también lo es.
 
 ### Agente proactivo (opcional)
 
@@ -162,7 +190,7 @@ modelo tiene que soportar herramientas. Todas son de **solo lectura**:
 
 | Herramienta | Devuelve |
 |---|---|
-| `estado_basureros()` | nivel, color, velocidad, tiempo a 100 %, antigüedad y pendiente |
+| `estado_basureros()` | nivel, color, pronóstico, antigüedad y pendiente |
 | `detalle_basurero(id)` | últimas lecturas, vaciados y alertas de un basurero |
 | `ruta_actual()` | última ruta propuesta, paradas y amarillos fuera con su motivo |
 | `simular_ruta()` | la ruta que saldría ahora, sin guardarla ni enviarla |
