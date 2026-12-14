@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img" aria-label="Ciudad Limpia">
+  <rect width="48" height="48" rx="12" fill="#0f766e"/>
+  <path d="M14 17h20M16.5 17l1.6 18h11.8l1.6-18M20 17v-3.5h8V17" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M20.5 27.5l2.6 2.6 5-5.2" fill="none" stroke="#22c55e" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

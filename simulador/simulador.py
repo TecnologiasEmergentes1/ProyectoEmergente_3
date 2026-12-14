@@ -13,7 +13,9 @@ from dotenv import load_dotenv
 
 from backend.db import BASUREROS_EJEMPLO
 
-NIVELES_INICIALES = {1: 20.0, 2: 45.0, 3: 60.0}
+NIVELES_INICIALES = {1: 20.0, 2: 45.0, 3: 60.0, 4: 30.0, 5: 50.0}
+# Con --demo: tres rojos (norte, sur y medio) y dos amarillos que no son urgentes.
+NIVELES_DEMO = {1: 95.0, 2: 98.0, 3: 92.0, 4: 73.0, 5: 75.0}
 TICKS_LLENO_ANTES_DE_VACIAR = 3  # solo con --auto-vaciar
 TOPICO_ORDENES = "ciudadlimpia/basurero/+/recoleccion"
 TOPICO_CANCELACIONES = "ciudadlimpia/basurero/+/cancelacion"
@@ -56,10 +58,11 @@ class Simulacion:
     de recolección (o solos al llenarse, con auto_vaciar)."""
 
     def __init__(self, rapido=False, auto_vaciar=False, reloj=time.monotonic,
-                 azar=random):
+                 azar=random, demo=False):
         self.rapido, self.auto_vaciar = rapido, auto_vaciar
         self.reloj, self.azar = reloj, azar
-        self.niveles = dict(NIVELES_INICIALES)
+        self.demo = demo  # niveles fijos: solo cambian cuando pasa el camión
+        self.niveles = dict(NIVELES_DEMO if demo else NIVELES_INICIALES)
         self.llenos = {bid: 0 for bid in self.niveles}
         self.camiones: dict[int, float] = {}  # id -> momento en que llega
 
@@ -89,6 +92,8 @@ class Simulacion:
             self.niveles[bid] = self.azar.uniform(*NIVEL_VACIADO)
             self.llenos[bid] = 0
             return self.niveles[bid]
+        if self.demo:
+            return self.niveles[bid]
         paso = self.azar.uniform(5, 9) if self.rapido else self.azar.uniform(0.3, 1.0)
         self.niveles[bid] = min(100.0, self.niveles[bid] + paso)
         if self.auto_vaciar and self.niveles[bid] >= 98:
@@ -113,11 +118,14 @@ def main():
                    help="el basurero ID deja de reportar")
     p.add_argument("--auto-vaciar", action="store_true",
                    help="los basureros llenos se vacían solos, sin orden")
+    p.add_argument("--demo", action="store_true",
+                   help="niveles fijos para mostrar la ruta (tres rojos, dos amarillos)")
     a = p.parse_args()
     if a.intervalo < 1:
         p.error("--intervalo debe ser >= 1 s (el ts tiene resolución de segundos)")
 
-    sim = Simulacion(rapido=a.rapido, auto_vaciar=a.auto_vaciar)
+    sim = Simulacion(rapido=a.rapido, auto_vaciar=a.auto_vaciar,
+                     demo=a.demo)
     rondas = 0
     host = os.getenv("MQTT_HOST", "localhost")
     puerto = int(os.getenv("MQTT_PORT", "1883"))

@@ -17,6 +17,26 @@ copy .env.example .env     # y completa TELEGRAM_TOKEN / TELEGRAM_CHAT_ID (opcio
 Se necesita un broker MQTT en `MQTT_HOST:MQTT_PORT` (por ejemplo [Mosquitto](https://mosquitto.org/download/)).
 Sin token de Telegram el servidor funciona igual y las alertas salen solo por consola.
 
+## Arranque rápido (scripts)
+
+Desde la raíz del repo, con `.venv` ya creado y el broker MQTT corriendo:
+
+```powershell
+.\iniciar.ps1          # servidor con la base normal
+.\demo.ps1             # demo: borra demo.db y abre servidor y simulador (--demo)
+.\demo.ps1 -Rapido     # igual, con llenado acelerado (--rapido)
+```
+
+**Para cerrar:** con `iniciar.ps1`, Ctrl+C en esa terminal. Con `demo.ps1` se abren dos
+ventanas: Ctrl+C en cada una y luego `exit` (o cerrar la ventana). Antes de repetir la demo,
+detené el servidor anterior; si no, `demo.db` sigue en uso y el script se detiene.
+
+Si PowerShell bloquea los scripts, este comando los permite solo en la sesión actual:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+```
+
 ## Ejecutar (desde la raíz del repo, cada uno en su terminal)
 
 ```powershell
@@ -26,6 +46,18 @@ python -m simulador.simulador --rapido --intervalo 2   # alertas en pocos minuto
 python -m simulador.simulador --falla       # el basurero 1 envía lecturas inválidas
 python -m simulador.simulador --silencio 2  # el basurero 2 deja de reportar
 python -m simulador.simulador --auto-vaciar # los llenos se vacían solos
+```
+
+### Demo de la ruta
+
+Con niveles fijos: rojos en #1 (norte), #3 (medio) y #2 (sur); #4 es un amarillo cercano que
+entra de paso y #5 uno lejano que queda fuera. Conviene usar una base nueva, porque las
+lecturas de la última hora cuentan para la velocidad de llenado:
+
+```powershell
+$env:DB_PATH="demo.db"; Remove-Item demo.db -ErrorAction SilentlyContinue
+python -m backend.main                  # servidor
+python -m simulador.simulador --demo    # en otra terminal; luego /ruta en Telegram
 ```
 
 Un basurero simulado que llega a 100 % se queda lleno hasta recibir una orden de
@@ -49,12 +81,126 @@ esas dos variables. Usa long polling (se activa solo si hay token y `TELEGRAM_CH
    Con una asignación pendiente, un nivel de 15 % o menos también cuenta como vaciado.
 4. Solo si el sensor está en falla, la alerta trae **Confirmar vaciado manual**.
 
-Comandos: `/estado`, `/criticos` (rojos, de mayor a menor), `/pendientes`, `/cancelar <id_basurero>`, `/ruta`, `/ayuda`, `/start`.
+Comandos: `/estado`, `/criticos` (rojos, de mayor a menor), `/pendientes`, `/cancelar <id_basurero>`, `/ruta`,
+`/pregunta <texto>`, `/ayuda`, `/start`.
 
-`/ruta` propone qué basureros visitar (amarillos y rojos sin recolección pendiente, de mayor
-a menor nivel) con botones **✅ Aprobar y enviar** y **❌ Rechazar**. No se envía nada hasta
-aprobarla. La lógica está en `backend/agente.py` (`proponer_ruta`), con el formato de
-entrada y salida documentado para reemplazarla por una versión con LLM.
+`/ruta` propone qué basureros visitar y en qué orden, con botones **✅ Aprobar y enviar** y
+**❌ Rechazar**. No se envía nada hasta aprobarla, y solo los chats de `TELEGRAM_CHAT_ID`
+(supervisores) pueden aprobar o rechazar. El mensaje muestra las paradas numeradas con nivel
+y tipo, la distancia total, los amarillos que quedan fuera y un enlace de Google Maps (que en
+la web admite unos 10 puntos).
+
+El código decide la selección y el orden (`backend/agente.py` y `backend/ruta.py`):
+
+- **Rojos** (90 % o más): entran siempre.
+- **Amarillos urgentes**: 80 % o más, o llegan al 100 % en menos de 12 horas al ritmo actual.
+- **Amarillos de paso** (el resto): se agregan de menor a mayor desvío, mientras el kilómetro
+  extra no supere `RUTA_DESVIO_MAX_KM`.
+- Verdes y basureros con recolección pendiente: nunca. Los que tienen una lectura de más de
+  30 minutos van al final.
+
+El orden es el recorrido más corto desde la entrada hasta la salida, en línea recta
+(haversine): exacto hasta 8 paradas; con más, vecino más cercano y 2-opt.
+
+#### Coordenadas de la ruta (simuladas)
+
+La ruta del camión es **simulada**. Se cambia editando estas líneas del `.env`:
+
+| Variable | Contenido |
+|---|---|
+| `RUTA_ENTRADA_LAT`, `RUTA_ENTRADA_LON` | donde empieza el camión (150 m al norte del primer basurero) |
+| `RUTA_SALIDA_LAT`, `RUTA_SALIDA_LON` | donde termina (150 m al sur del último); vacía = la entrada |
+| `RUTA_DESVIO_MAX_KM` | desvío máximo para un amarillo de paso; vacía = 0.30 |
+
+Sin entrada, `/ruta` usa el orden por nivel (todos los amarillos y rojos) y lo avisa.
+
+#### Resumen con IA (opcional)
+
+Un modelo de lenguaje de cualquier proveedor con API compatible con OpenAI
+(`POST {LLM_BASE_URL}/chat/completions`) puede redactar el resumen de la ruta ya calculada.
+No cambia el orden, no despacha ni modifica nada. Variables del `.env`:
+
+| Variable | Contenido |
+|---|---|
+| `LLM_API_KEY` | key del proveedor; vacía = sin IA |
+| `LLM_BASE_URL` | URL base, por ejemplo `https://api.groq.com/openai/v1` |
+| `LLM_MODEL` | nombre del modelo, por ejemplo `openai/gpt-oss-120b` |
+| `LLM_TIMEOUT` | segundos de espera a la conexión y a la respuesta; vacía = 10 |
+
+Se le envían las paradas en orden (id, tipo, nivel, pronóstico, ubicación y antigüedad de la
+lectura), la distancia y los amarillos que quedaron fuera, y devuelve un resumen de hasta 4
+líneas. Mientras se espera la respuesta, el bot no atiende botones ni comandos.
+
+Sin key, ante timeout, error de red, HTTP 429 u otra respuesta distinta de 200, o si la
+respuesta no es válida, el resumen lo arma el código, termina en "(orden calculado sin IA)" y
+el motivo queda en el log. El orden es el mismo.
+
+### Pronóstico de llenado
+
+Las alertas amarillas y rojas, `/estado` y cada parada de `/ruta` muestran cuánto falta para
+el 100 %, por ejemplo `Pronóstico: se llena en ~3 h (16:30)`. La IA recibe ese mismo texto, no
+la velocidad.
+
+La velocidad son los puntos por hora desde el último vaciado (como mucho, la última hora),
+según el `ts` de las lecturas; el tiempo es `(100 - nivel) / velocidad`.
+
+| Caso | Texto |
+|---|---|
+| nivel de 98 % o más | `ya está lleno` |
+| menos de `PREDICCION_MIN_LECTURAS` lecturas (3; mínimo 2) | `calculando (pocos datos)` |
+| velocidad menor a 0.5 puntos por hora, o negativa | `sin llenado notable` |
+| menos de 1 minuto / menos de 60 | `se llena en menos de 1 min` / `en ~N min` |
+| desde 60 minutos / más de 48 horas | `se llena en ~X h` / `en más de 2 días` |
+| más de 100 puntos por hora | antepone `llenado muy rápido:` |
+
+Lleva la hora de llegada de Honduras (UTC-6, 24 horas) y la fecha si no es hoy. Sin lecturas no
+se muestra nada. Si la última lectura es vieja, el pronóstico también lo es.
+
+### Agente proactivo (opcional)
+
+Con `AGENTE_PROACTIVO=1`, un hilo revisa los datos cada cierto tiempo y manda **solo a
+`TELEGRAM_CHAT_ID`** una ruta marcada como «🤖 Propuesta automática», calculada y guardada
+igual que la de `/ruta` y con los mismos botones. No despacha nada: decide el supervisor. Si la
+IA falla, el resumen es el de respaldo.
+
+| Variable | Contenido |
+|---|---|
+| `AGENTE_PROACTIVO` | `1` para activarlo; por defecto `0` |
+| `AGENTE_MIN_ROJOS` | rojos sin recolección pendiente que lo disparan; por defecto 2 |
+| `AGENTE_COOLDOWN_MIN` | minutos mínimos desde la última propuesta; por defecto 30 |
+| `AGENTE_HORA_FIJA` | `HH:MM` de Honduras para proponer una vez al día; vacía = no |
+| `AGENTE_REVISION_SEG` | cada cuántos segundos revisa; por defecto 60 |
+
+No propone si:
+
+- hay **cualquier** ruta pendiente (también una pedida con `/ruta`, por vieja que sea: hay que
+  aprobarla o rechazarla);
+- no pasó el `AGENTE_COOLDOWN_MIN` desde la última ruta, automática o de `/ruta`;
+- las paradas son las mismas que las de la última ruta aprobada o rechazada y desde entonces
+  ninguna se vació ni cambió de color.
+
+Estas reglas también valen para la hora fija: si en ese momento alguna lo impide, o no hay
+paradas, ese día no se envía (queda en el log). Si el servidor arranca pasada la hora, se
+espera al día siguiente.
+
+### Preguntas al agente (`/pregunta`)
+
+Solo para los chats de `TELEGRAM_CHAT_ID`, por ejemplo `/pregunta ¿cuál se llena primero?`.
+Usa *tool calling* con el mismo `LLM_BASE_URL`, `LLM_API_KEY` y `LLM_MODEL` de abajo; el
+modelo tiene que soportar herramientas. Todas son de **solo lectura**:
+
+| Herramienta | Devuelve |
+|---|---|
+| `estado_basureros()` | nivel, color, pronóstico, antigüedad y pendiente |
+| `detalle_basurero(id)` | últimas lecturas, vaciados y alertas de un basurero |
+| `ruta_actual()` | última ruta propuesta, paradas y amarillos fuera con su motivo |
+| `simular_ruta()` | la ruta que saldría ahora, sin guardarla ni enviarla |
+
+El agente no puede aprobar, despachar ni modificar nada. Como mucho hace 4 llamadas al modelo
+y tarda 15 segundos; responde en 6 líneas o menos. Si no puede, contesta
+«El agente no pudo responder ahora (motivo)» y el detalle queda en el log. Atiende una
+pregunta a la vez por chat, en un hilo aparte: botones y comandos siguen funcionando. La
+pregunta y los datos consultados se envían al proveedor del modelo.
 
 ### Envío de mensajes
 
@@ -83,4 +229,4 @@ ignorar. Una cancelación se avisa además, sin retener, en
 `ciudadlimpia/basurero/{id}/cancelacion` con el mismo formato.
 
 Estados: verde 0–69, amarillo 70–89, rojo 90–100. Las coordenadas de los basureros
-de ejemplo son aproximadas.
+de ejemplo son simuladas (no son la ubicación real de esos lugares).

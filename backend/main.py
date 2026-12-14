@@ -7,8 +7,8 @@ import threading
 
 from dotenv import load_dotenv
 
-from backend import validacion
-from backend.alertas import MotorAlertas
+from backend import datos, proactivo, validacion
+from backend.alertas import MotorAlertas, ahora_utc
 from backend.bot import Bot
 from backend.cola import ColaSalida
 from backend.db import BaseDatos
@@ -67,7 +67,9 @@ def main():
     cola = ColaSalida().iniciar()
     tg = Telegram(os.getenv("TELEGRAM_TOKEN", ""), os.getenv("TELEGRAM_CHAT_ID", ""),
                   cuadrilla_chat_id=os.getenv("TELEGRAM_CUADRILLA_CHAT_ID", ""),
-                  cola=cola)
+                  cola=cola,
+                  predecir=lambda bid, nivel: datos.pronostico_de(
+                      db, bid, nivel, ahora_utc()))
     if not tg.configurado:
         log.warning("TELEGRAM_TOKEN/TELEGRAM_CHAT_ID vacíos: las alertas solo "
                     "se mostrarán en consola")
@@ -101,16 +103,23 @@ def main():
     detener = threading.Event()
     threading.Thread(target=_hilo_revision, args=(motor, detener),
                      daemon=True).start()
+    agente_auto = None
     if tg.configurado:
         bot = Bot(tg, db, motor)
         threading.Thread(target=bot.correr, args=(detener,), daemon=True).start()
         log.info("Bot de Telegram activo (long polling)")
+        config = proactivo.leer_config()
+        if config.activo:
+            agente_auto = proactivo.AgenteProactivo(bot, config).iniciar(detener)
+            log.info("Agente proactivo activo: revisa cada %s s", config.revision_seg)
     try:
         cliente.loop_forever()
     except KeyboardInterrupt:
         log.info("Detenido")
     finally:
         detener.set()
+        if agente_auto:
+            agente_auto.esperar_cierre(1)  # que no encole después del cierre
         cola.cerrar(PLAZO_CIERRE_S)  # que salgan los mensajes pendientes
 
 

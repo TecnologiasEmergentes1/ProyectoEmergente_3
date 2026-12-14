@@ -103,8 +103,8 @@ def test_sin_comunicacion_a_los_30_min(motor, notif, reloj, b1):
     reloj.avanzar(minutes=29)
     assert motor.revisar_silencio() == []
     reloj.avanzar(minutes=1)
-    assert {b for b, _ in motor.revisar_silencio()} == {1, 2, 3}
-    assert notif.tipos() == ["sin_comunicacion"] * 3
+    assert {b for b, _ in motor.revisar_silencio()} == {1, 2, 3, 4, 5}
+    assert notif.tipos() == ["sin_comunicacion"] * 5
     reloj.avanzar(minutes=10)
     assert motor.revisar_silencio() == []     # no se repite
 
@@ -112,7 +112,7 @@ def test_sin_comunicacion_a_los_30_min(motor, notif, reloj, b1):
 def test_sin_comunicacion_solo_el_basurero_callado(motor, notif, reloj, db):
     for _ in range(4):
         reloj.avanzar(minutes=10)
-        for bid in (1, 3):
+        for bid in (1, 3, 4, 5):
             motor.procesar_lectura(db.obtener_basurero(bid), lectura(30, bid))
         motor.revisar_silencio()
     assert [b for b, *_ in notif.enviados] == [2]

@@ -50,7 +50,8 @@ def hora_corta(dt: datetime) -> str:
     return dt.astimezone(HONDURAS).strftime("%H:%M")
 
 
-def formatear_mensaje(basurero, tipo: str, nivel_pct: float | None, ts: str) -> str:
+def formatear_mensaje(basurero, tipo: str, nivel_pct: float | None, ts: str,
+                      prediccion: str | None = None) -> str:
     lineas = [
         _TITULOS.get(tipo, f"ALERTA ({tipo})"),
         f"Basurero: {basurero.nombre} (#{basurero.id})",
@@ -59,6 +60,8 @@ def formatear_mensaje(basurero, tipo: str, nivel_pct: float | None, ts: str) -> 
         lineas.append(f"Nivel: {nivel_pct:.1f}%")
     if tipo in ("amarillo", "rojo"):
         lineas.append(f"Estado: {tipo.upper()}")
+    if prediccion:
+        lineas.append(f"Pronóstico: {prediccion}")
     lineas.append(f"Hora: {hora_local(ts)} (Tegucigalpa)")
     lineas.append(f"Ubicación: {basurero.lat:.5f}, {basurero.lon:.5f}")
     return "\n".join(lineas)
@@ -99,23 +102,29 @@ def _parsear_chats(valor: str) -> list[str]:
 
 class Telegram:
     def __init__(self, token: str, chat_id: str, sesion=requests, timeout: float = 10,
-                 cuadrilla_chat_id: str = "", cola=None):
+                 cuadrilla_chat_id: str = "", cola=None, predecir=None):
         """chat_id: uno o varios separados por coma; reciben las alertas.
         cuadrilla_chat_id: reciben las órdenes de recolección (si está vacío,
-        van a chat_id). El bot solo atiende a los chats de estas dos listas."""
+        van a chat_id). El bot solo atiende a los chats de estas dos listas.
+        predecir(basurero_id, nivel_pct) -> pronóstico para las alertas."""
         self.token = token
         self.chat_ids = _parsear_chats(chat_id)
         self.cuadrilla_ids = _parsear_chats(cuadrilla_chat_id) or self.chat_ids
         self.sesion = sesion
         self.timeout = timeout
         self.cola = cola  # None: todo se envía en el momento
+        self.predecir = predecir
 
     @property
     def configurado(self) -> bool:
         return bool(self.token and self.chat_ids)
 
     def autorizado(self, chat_id) -> bool:
-        return str(chat_id) in self.chat_ids or str(chat_id) in self.cuadrilla_ids
+        return self.es_supervisor(chat_id) or str(chat_id) in self.cuadrilla_ids
+
+    def es_supervisor(self, chat_id) -> bool:
+        """Chats de TELEGRAM_CHAT_ID: los únicos que deciden las rutas."""
+        return str(chat_id) in self.chat_ids
 
     def _llamar(self, metodo: str, datos: dict, timeout: float | None = None,
                 ignorar_400: str | None = None, aviso_400: str | None = None,
@@ -175,7 +184,14 @@ class Telegram:
 
     # ---- alertas ----
     def enviar_alerta(self, basurero, tipo, nivel_pct, ts) -> bool:
-        texto = formatear_mensaje(basurero, tipo, nivel_pct, ts)
+        prediccion = None
+        # Las alertas técnicas no la llevan: sin lecturas fiables no hay ritmo.
+        if self.predecir and tipo in ("amarillo", "rojo"):
+            try:
+                prediccion = self.predecir(basurero.id, nivel_pct)
+            except Exception:  # la alerta sale igual
+                log.exception("No se pudo calcular la predicción")
+        texto = formatear_mensaje(basurero, tipo, nivel_pct, ts, prediccion)
         if not self.configurado:
             log.warning("Telegram no configurado; alerta solo en consola:\n%s", texto)
             return False

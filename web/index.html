@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ciudad Limpia | Gestión inteligente de residuos</title>
+  <meta name="description" content="Sensores en cada basurero, alertas por Telegram y rutas de recolección optimizadas. Recolecta solo cuando hace falta.">
+  <meta name="theme-color" content="#0f766e">
+
+  <!-- Open Graph (vista previa al compartir el enlace) -->
+  <meta property="og:title" content="Ciudad Limpia | Gestión inteligente de residuos">
+  <meta property="og:description" content="Sensores en cada basurero, alertas por Telegram y rutas optimizadas.">
+  <meta property="og:type" content="website">
+
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/styles.css">
+
+  <!-- Google Analytics: el ID se configura en js/analytics.js -->
+  <script src="js/analytics.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#contenido">Saltar al contenido</a>
+
+  <!-- ============ ENCABEZADO ============ -->
+  <header class="header" id="inicio">
+    <div class="container header__inner">
+      <a href="#inicio" class="logo" aria-label="Ciudad Limpia, ir al inicio">
+        <img src="assets/img/logo.svg" alt="" width="36" height="36">
+        <span>Ciudad<strong>Limpia</strong></span>
+      </a>
+
+      <button class="nav-toggle" aria-expanded="false" aria-controls="menu" aria-label="Abrir menú">
+        <span></span><span></span><span></span>
+      </button>
+
+      <nav class="nav" id="menu" aria-label="Principal">
+        <a href="#como-funciona">Cómo funciona</a>
+        <a href="#beneficios">Beneficios</a>
+        <a href="#demo">Demo</a>
+        <a href="#precios">Precios</a>
+        <a href="#contacto" class="btn btn--small btn--primary" data-contact data-track="contacto_menu">Contáctanos</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="contenido">
+
+    <!-- ============ HERO / PROPUESTA DE VALOR ============ -->
+    <section class="hero">
+      <div class="container hero__grid">
+        <div class="hero__text">
+          <span class="badge">Smart City · IoT</span>
+          <h1>Recolecta solo cuando hace falta.</h1>
+          <p class="hero__lead">
+            Ciudad Limpia mide en tiempo real el nivel de cada basurero y avisa a tu
+            cuadrilla por Telegram antes de que se desborde. Menos viajes vacíos,
+            calles más limpias y decisiones basadas en datos.
+          </p>
+          <div class="hero__actions">
+            <a href="#contacto" class="btn btn--primary" data-contact data-track="contacto_hero">Solicitar cotización</a>
+            <a href="#demo" class="btn btn--ghost" data-track="ver_demo">Ver demo</a>
+          </div>
+          <ul class="hero__facts">
+            <li><strong>24/7</strong> monitoreo</li>
+            <li><strong>&lt; 1 min</strong> en recibir la alerta</li>
+            <li><strong>0</strong> apps nuevas: usa Telegram</li>
+          </ul>
+        </div>
+
+        <!-- Tarjeta ilustrativa del panel -->
+        <div class="hero__visual" aria-hidden="true">
+          <div class="panel">
+            <div class="panel__head">
+              <span class="dot dot--red"></span><span class="dot dot--yellow"></span><span class="dot dot--green"></span>
+              <span class="panel__title">Basureros en vivo</span>
+            </div>
+            <ul class="bins">
+              <li class="bin">
+                <span class="bin__name">Parque Central</span>
+                <span class="bin__bar"><span class="bin__fill bin__fill--red" style="--nivel:94%"></span></span>
+                <span class="bin__pct">94%</span>
+              </li>
+              <li class="bin">
+                <span class="bin__name">Mercado Municipal</span>
+                <span class="bin__bar"><span class="bin__fill bin__fill--yellow" style="--nivel:78%"></span></span>
+                <span class="bin__pct">78%</span>
+              </li>
+              <li class="bin">
+                <span class="bin__name">Bulevar Norte</span>
+                <span class="bin__bar"><span class="bin__fill bin__fill--green" style="--nivel:35%"></span></span>
+                <span class="bin__pct">35%</span>
+              </li>
+              <li class="bin">
+                <span class="bin__name">Escuela Morazán</span>
+                <span class="bin__bar"><span class="bin__fill bin__fill--green" style="--nivel:12%"></span></span>
+                <span class="bin__pct">12%</span>
+              </li>
+            </ul>
+            <div class="alert-msg">
+              <span class="alert-msg__icon">🔴</span>
+              <div>
+                <strong>Alerta roja · Parque Central</strong>
+                <p>Nivel 94 %. ¿Enviar a recolectar?</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ CÓMO FUNCIONA ============ -->
+    <section class="section" id="como-funciona">
+      <div class="container">
+        <header class="section__head">
+          <span class="eyebrow">Cómo funciona</span>
+          <h2>Tres pasos, de la calle a tu celular</h2>
+        </header>
+
+        <ol class="steps">
+          <li class="step">
+            <div class="step__icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M4 8h16M6 8l1 12h10l1-12M9 8V5h6v3"/><path d="M10 12v4M14 12v4"/></svg>
+            </div>
+            <span class="step__num">1</span>
+            <h3>El sensor mide</h3>
+            <p>Un sensor ultrasónico HC-SR04 con ESP32 en la tapa del basurero calcula qué tan lleno está, cada pocos segundos.</p>
+          </li>
+          <li class="step">
+            <div class="step__icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
+            </div>
+            <span class="step__num">2</span>
+            <h3>La plataforma analiza</h3>
+            <p>Las lecturas viajan por MQTT a nuestro servidor, que las valida, guarda el historial y clasifica cada basurero en verde, amarillo o rojo.</p>
+          </li>
+          <li class="step">
+            <div class="step__icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M21 4 3 11l6 2 2 6 3-4 5 4z"/><path d="m9 13 8-6"/></svg>
+            </div>
+            <span class="step__num">3</span>
+            <h3>Tu equipo actúa</h3>
+            <p>La cuadrilla recibe la alerta en Telegram con la ubicación, y con un botón se envía a recolectar. El sensor confirma el vaciado.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- ============ BENEFICIOS ============ -->
+    <section class="section section--alt" id="beneficios">
+      <div class="container">
+        <header class="section__head">
+          <span class="eyebrow">Beneficios</span>
+          <h2>Una ciudad más limpia con menos esfuerzo</h2>
+        </header>
+
+        <div class="features">
+          <article class="feature">
+            <h3>🚛 Menos viajes vacíos</h3>
+            <p>Las rutas se arman solo con los basureros que lo necesitan, ahorrando combustible y horas de trabajo.</p>
+          </article>
+          <article class="feature">
+            <h3>🔔 Alertas a tiempo</h3>
+            <p>Aviso amarillo desde 70 % y rojo desde 90 %, para actuar antes de que haya desbordes.</p>
+          </article>
+          <article class="feature">
+            <h3>🗺️ Rutas sugeridas</h3>
+            <p>El comando <code>/ruta</code> propone qué basureros visitar, de mayor a menor nivel, y tú la apruebas.</p>
+          </article>
+          <article class="feature">
+            <h3>🛠️ Detección de fallas</h3>
+            <p>Si un sensor deja de reportar o envía datos inválidos, el sistema lo detecta y lo notifica.</p>
+          </article>
+        </div>
+
+        <div class="levels" aria-label="Escala de niveles">
+          <span class="level level--green">Verde 0–69 %</span>
+          <span class="level level--yellow">Amarillo 70–89 %</span>
+          <span class="level level--red">Rojo 90–100 %</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ DEMO: VIDEO + WOKWI ============ -->
+    <section class="section" id="demo">
+      <div class="container">
+        <header class="section__head">
+          <span class="eyebrow">Demo</span>
+          <h2>Míralo en acción</h2>
+          <p>Conoce el sistema en video y prueba el sensor en el simulador.</p>
+        </header>
+
+        <div class="demo">
+          <figure class="demo__video">
+            <div class="video-frame">
+              <iframe
+                src="https://www.youtube-nocookie.com/embed/U-rL7c4bEWg"
+                title="Video de demostración de Ciudad Limpia"
+                loading="lazy"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                referrerpolicy="strict-origin-when-cross-origin"
+                allowfullscreen></iframe>
+            </div>
+            <figcaption>
+              <a href="https://youtube.com/shorts/U-rL7c4bEWg" target="_blank" rel="noopener" data-track="video_youtube">Ver en YouTube ↗</a>
+            </figcaption>
+          </figure>
+
+          <div class="demo__sim">
+            <h3>Simulador del sensor (Wokwi)</h3>
+            <p>ESP32 + HC-SR04 midiendo el nivel de llenado, tal como en un basurero real.</p>
+            <!-- El iframe se crea en js/main.js cuando se configura WOKWI_URL -->
+            <div class="sim-frame" id="wokwi">
+              <div class="sim-placeholder">
+                <span aria-hidden="true">🔌</span>
+                <strong>Simulador próximamente</strong>
+                <p>Aquí se mostrará el circuito interactivo de Wokwi.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ PRECIOS ============ -->
+    <section class="section section--alt" id="precios">
+      <div class="container">
+        <header class="section__head">
+          <span class="eyebrow">Precios</span>
+          <h2>Simple y transparente</h2>
+          <p>Un solo pago de instalación por basurero y una cuota mensual accesible.</p>
+        </header>
+
+        <div class="pricing">
+          <article class="price-card">
+            <h3>Instalación</h3>
+            <p class="price"><span class="price__currency">L</span>3,500</p>
+            <p class="price__note">pago único por basurero</p>
+            <ul class="checklist">
+              <li>Sensor ultrasónico + ESP32</li>
+              <li>Montaje y calibración en sitio</li>
+              <li>Registro en la plataforma</li>
+              <li>Configuración del bot de Telegram</li>
+            </ul>
+          </article>
+
+          <article class="price-card price-card--featured">
+            <span class="price-card__tag">Servicio</span>
+            <h3>Monitoreo</h3>
+            <p class="price"><span class="price__currency">L</span>150<span class="price__period">/mes</span></p>
+            <p class="price__note">por basurero</p>
+            <ul class="checklist">
+              <li>Monitoreo 24/7 en tiempo real</li>
+              <li>Alertas ilimitadas por Telegram</li>
+              <li>Rutas de recolección sugeridas</li>
+              <li>Historial y soporte técnico</li>
+            </ul>
+            <a href="#contacto" class="btn btn--primary btn--block" data-contact data-track="contacto_precios">Solicitar cotización</a>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ CONTACTO ============ -->
+    <section class="section cta" id="contacto">
+      <div class="container cta__inner">
+        <h2>¿Listo para una ciudad más limpia?</h2>
+        <p>Cuéntanos cuántos basureros quieres monitorear y te preparamos una propuesta sin compromiso.</p>
+        <a href="#contacto" class="btn btn--light btn--large" data-contact data-track="contacto_cta">Contáctanos</a>
+      </div>
+    </section>
+  </main>
+
+  <!-- ============ PIE ============ -->
+  <footer class="footer">
+    <div class="container footer__inner">
+      <a href="#inicio" class="logo logo--light">
+        <img src="assets/img/logo.svg" alt="" width="28" height="28">
+        <span>Ciudad<strong>Limpia</strong></span>
+      </a>
+      <p>Sistema inteligente de gestión de residuos · Proyecto de Tecnologías Emergentes</p>
+      <p>&copy; <span id="year">2026</span> Ciudad Limpia</p>
+    </div>
+  </footer>
+
+  <script src="js/main.js"></script>
+</body>
+</html>
