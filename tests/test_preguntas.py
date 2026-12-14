@@ -163,6 +163,22 @@ def test_la_respuesta_se_limita_a_seis_lineas(bot, sesion, post):
     assert preguntar(bot, sesion) == "1\n2\n3\n4\n5\n6"
 
 
+def test_la_respuesta_va_sin_markdown(bot, sesion, post):
+    post.respuestas = [final("## Estado\n**Parque La Leona** (#3): *lleno*.\n"
+                             "* #1 al 95 %\n###\n# Fin")]
+    assert preguntar(bot, sesion) == (
+        "Estado\nParque La Leona (#3): lleno.\n#1 al 95 %\nFin")
+    sistema = post.llamadas[0][1]["json"]["messages"][0]["content"]
+    for pedido in ("texto plano", "sin Markdown", "sin asteriscos", "sin negritas",
+                   "sin\nencabezados"):
+        assert pedido in sistema
+
+
+def test_solo_marcas_es_una_respuesta_vacia(bot, sesion, post):
+    post.respuestas = [final("** **\n###")]
+    assert "respuesta vacía" in preguntar(bot, sesion)
+
+
 def test_rechazado_desde_la_cuadrilla(bot, sesion, post):
     assert preguntar(bot, sesion, chat=CUADRILLA) == SOLO_SUPERVISOR
     assert post.llamadas == []

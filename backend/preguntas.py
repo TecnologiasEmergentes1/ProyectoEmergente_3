@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import queue
+import re
 import threading
 import time
 
@@ -25,7 +26,9 @@ NO_PUDO = "El agente no pudo responder ahora"
 
 PROMPT_SISTEMA = """\
 Sos un asistente que responde preguntas del supervisor sobre los basureros y sus
-rutas de recolección. Respondé en español, en 6 líneas como máximo y en texto plano.
+rutas de recolección. Respondé en español y en 6 líneas como máximo.
+Respondé en texto plano: sin Markdown, sin asteriscos, sin negritas y sin
+encabezados.
 Usá solo datos obtenidos de las herramientas: no inventes nada; si no hay datos,
 decilo. No podés aprobar, despachar ni modificar nada: si te lo piden, explicá que
 eso lo hace el supervisor. Los niveles son porcentajes de llenado. No calcules ni
@@ -210,6 +213,12 @@ def _pedir(url, clave, modelo, mensajes, segundos) -> dict:
     return mensaje
 
 
+def _texto_plano(texto: str) -> str:
+    """Quita el Markdown que Telegram mostraría literal: asteriscos y # sueltos.
+    Los ids como #3 se conservan."""
+    return re.sub(r"\*|#+(?![#\d])", "", texto)
+
+
 def _conversar(pregunta: str, herramientas: Herramientas) -> str:
     clave = os.getenv("LLM_API_KEY", "").strip()
     url = os.getenv("LLM_BASE_URL", "").strip().rstrip("/")
@@ -229,9 +238,12 @@ def _conversar(pregunta: str, herramientas: Herramientas) -> str:
         llamadas = mensaje.get("tool_calls")
         if not llamadas:
             texto = mensaje.get("content")
-            if not isinstance(texto, str) or not texto.strip():
+            if not isinstance(texto, str):
                 raise _Fallo("respuesta vacía del proveedor")
-            lineas = [li.strip() for li in texto.splitlines() if li.strip()]
+            lineas = [li.strip() for li in _texto_plano(texto).splitlines()
+                      if li.strip()]
+            if not lineas:
+                raise _Fallo("respuesta vacía del proveedor")
             return "\n".join(lineas[:MAX_LINEAS])[:MAX_CARACTERES]
         try:
             resultados = [{
