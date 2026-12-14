@@ -41,6 +41,11 @@ class Ruta:
     chat_id: int | None
     decidido_por: str | None
     ts_decision: str | None
+    detalle_json: str | None = None  # {"colores": {...}, "fuera": [...]}
+
+
+_COLS_RUTA = ("id, ts_propuesta, orden_json, resumen, estado, chat_id,"
+              " decidido_por, ts_decision, detalle_json")
 
 
 # Coordenadas SIMULADAS en Tegucigalpa (no son la ubicación real de esos lugares).
@@ -83,7 +88,7 @@ CREATE TABLE IF NOT EXISTS rutas(
     orden_json TEXT NOT NULL, resumen TEXT NOT NULL,
     estado TEXT NOT NULL DEFAULT 'pendiente'
         CHECK (estado IN ('pendiente', 'aprobada', 'rechazada')),
-    chat_id INTEGER, decidido_por TEXT, ts_decision TEXT);
+    chat_id INTEGER, decidido_por TEXT, ts_decision TEXT, detalle_json TEXT);
 """
 
 
@@ -103,6 +108,9 @@ class BaseDatos:
                 # Los vaciados viejos con chat_id los confirmó una persona.
                 self._con.execute("UPDATE vaciados SET origen='manual'"
                                   " WHERE chat_id IS NOT NULL")
+            cols = [f[1] for f in self._con.execute("PRAGMA table_info(rutas)")]
+            if "detalle_json" not in cols:
+                self._con.execute("ALTER TABLE rutas ADD COLUMN detalle_json TEXT")
             self._con.commit()
 
     def _ejecutar(self, sql, params=(), commit=False):
@@ -202,16 +210,50 @@ class BaseDatos:
             " vaciado_id=? WHERE id=?", (ts, vaciado_id, asignacion_id), commit=True)
 
     # ---- rutas ----
-    def crear_ruta(self, ts, orden: list[int], resumen: str, chat_id) -> int:
+    def crear_ruta(self, ts, orden: list[int], resumen: str, chat_id,
+                   detalle: dict | None = None) -> int:
         return self._insertar(
-            "INSERT INTO rutas(ts_propuesta, orden_json, resumen, chat_id)"
-            " VALUES (?,?,?,?)", (ts, json.dumps(orden), resumen, chat_id))
+            "INSERT INTO rutas(ts_propuesta, orden_json, resumen, chat_id,"
+            " detalle_json) VALUES (?,?,?,?,?)",
+            (ts, json.dumps(orden), resumen, chat_id,
+             None if detalle is None else json.dumps(detalle)))
 
     def obtener_ruta(self, ruta_id: int) -> Ruta | None:
-        f = self._ejecutar(
-            "SELECT id, ts_propuesta, orden_json, resumen, estado, chat_id,"
-            " decidido_por, ts_decision FROM rutas WHERE id=?", (ruta_id,))
+        f = self._ejecutar(f"SELECT {_COLS_RUTA} FROM rutas WHERE id=?", (ruta_id,))
         return Ruta(*f[0]) if f else None
+
+    def ultima_ruta(self) -> Ruta | None:
+        f = self._ejecutar(f"SELECT {_COLS_RUTA} FROM rutas ORDER BY id DESC LIMIT 1")
+        return Ruta(*f[0]) if f else None
+
+    def ultima_ruta_decidida(self) -> Ruta | None:
+        """La última aprobada o rechazada, por momento de la decisión."""
+        f = self._ejecutar(
+            f"SELECT {_COLS_RUTA} FROM rutas WHERE estado<>'pendiente'"
+            " ORDER BY ts_decision DESC, id DESC LIMIT 1")
+        return Ruta(*f[0]) if f else None
+
+    def hay_ruta_pendiente(self) -> bool:
+        return bool(self._ejecutar(
+            "SELECT 1 FROM rutas WHERE estado='pendiente' LIMIT 1"))
+
+    # ---- historial (solo lectura) ----
+    def hay_vaciado_desde(self, bid: int, desde_ts: str) -> bool:
+        return bool(self._ejecutar(
+            "SELECT 1 FROM vaciados WHERE basurero_id=? AND ts>? LIMIT 1",
+            (bid, desde_ts)))
+
+    def vaciados_recientes(self, bid: int, limite: int) -> list[tuple[str, str]]:
+        """(ts, origen), del más nuevo al más viejo."""
+        return self._ejecutar(
+            "SELECT ts, origen FROM vaciados WHERE basurero_id=?"
+            " ORDER BY id DESC LIMIT ?", (bid, limite))
+
+    def alertas_recientes(self, bid: int, limite: int) -> list[tuple]:
+        """(tipo, nivel_pct, ts), de la más nueva a la más vieja."""
+        return self._ejecutar(
+            "SELECT tipo, nivel_pct, ts FROM alertas WHERE basurero_id=?"
+            " ORDER BY id DESC LIMIT ?", (bid, limite))
 
     def decidir_ruta(self, ruta_id: int, estado: str, quien: str, ts: str) -> bool:
         """False si la ruta no estaba pendiente: solo se decide una vez."""
