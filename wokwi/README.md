@@ -7,9 +7,13 @@ Un proyecto de Wokwi por basurero de `backend/db.py`:
 | `basurero1/` | Parque Central (Catedral) | 100 cm | 80 cm | verde (20 %) |
 | `basurero2/` | UNAH Ciudad Universitaria | 120 cm | 30 cm | amarillo (75 %) |
 | `basurero3/` | Parque La Leona | 80 cm | 4 cm | rojo (95 %) |
+| `basurero4/` | Punto simulado cercano | 100 cm | 50 cm | verde (50 %) |
+| `basurero5/` | Punto simulado lejano | 100 cm | 15 cm | amarillo (85 %) |
 
-Los tres `sketch.ino` son iguales salvo `BASURERO_ID` y `ALTURA_CM`. Un cambio en el
-firmware se copia a los tres; `python -m pytest` falla si no coinciden o si la altura no
+Los 4 y 5 son puntos simulados para probar las rutas del agente (ver `backend/db.py`).
+
+Los cinco `sketch.ino` son iguales salvo `BASURERO_ID` y `ALTURA_CM`. Un cambio en el
+firmware se copia a los cinco; `python -m pytest` falla si no coinciden o si la altura no
 es la de la BD.
 
 ## Abrir un basurero en wokwi.com
@@ -49,5 +53,5 @@ divisor de tensión. En Wokwi no importa.
 - **Batería**: girar el potenciómetro.
 - **Sin comunicación**: detener la simulación; a los 30 min el servidor avisa.
 
-Con los tres basureros a la vez hacen falta tres pestañas. Si el navegador frena las
+Con varios basureros a la vez hace falta una pestaña por cada uno. Si el navegador frena las
 pestañas ocultas y un basurero deja de publicar, usar el simulador de Python como respaldo.

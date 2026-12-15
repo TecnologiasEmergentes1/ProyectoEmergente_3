@@ -2,7 +2,7 @@
 
 Monitoreo del nivel de llenado de basureros (sensor ultrasónico + ESP32 → MQTT).
 Un servidor Python valida y guarda las lecturas y envía alertas por Telegram.
-Mientras no haya hardware, `wokwi/` simula los tres basureros con un ESP32 en Wokwi
+Mientras no haya hardware, `wokwi/` simula los cinco basureros con un ESP32 en Wokwi
 (ver [wokwi/README.md](wokwi/README.md)) y `simulador/` publica lecturas falsas desde Python.
 
 ## Preparación (Windows / PowerShell)

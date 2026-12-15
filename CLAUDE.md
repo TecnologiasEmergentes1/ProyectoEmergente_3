@@ -26,9 +26,9 @@ pull requests.
 - `backend/db.py` — SQLite; `BASUREROS_EJEMPLO` con las alturas.
 - `backend/agente.py` — `proponer_ruta` (reglas fijas; otro compañero la pasa a LLM).
 - `simulador/simulador.py` — sensores falsos en Python; respaldo para la demo.
-- `wokwi/basurero{1,2,3}/` — un proyecto Wokwi por basurero: `sketch.ino`, `diagram.json`,
+- `wokwi/basurero{1..5}/` — un proyecto Wokwi por basurero: `sketch.ino`, `diagram.json`,
   `libraries.txt`. Guía de uso en `wokwi/README.md`.
-- `tests/` — pytest. **`python -m pytest` debe pasar completo siempre** (234 pruebas hoy).
+- `tests/` — pytest. **`python -m pytest` debe pasar completo siempre** (399 pruebas hoy).
 
 ## Contrato MQTT (no cambiarlo: el servidor rechaza otro formato)
 
@@ -45,14 +45,14 @@ Tema: `{prefijo}/basurero/{id}/nivel`. Mensaje:
   `{prefijo}/basurero/{id}/cancelacion`.
 
 Alturas en la BD (el firmware usa la misma en `ALTURA_CM`): basurero 1 → 100 cm,
-2 → 120 cm, 3 → 80 cm.
+2 → 120 cm, 3 → 80 cm, 4 y 5 (puntos simulados para rutas) → 100 cm.
 
 ## Firmware Wokwi (`wokwi/basurero*/sketch.ino`)
 
 - Wokwi-GUEST (canal 6), NTP con `configTime`, WiFi + PubSubClient + ArduinoJson.
 - Constantes arriba: `BASURERO_ID`, `ALTURA_CM`, `MQTT_PREFIJO`, `INTERVALO_MS`.
-  Los tres sketches son idénticos salvo `BASURERO_ID` y `ALTURA_CM`: un cambio se copia a
-  los tres. `tests/test_wokwi.py` verifica eso, las alturas de la BD, los umbrales y el margen.
+  Los cinco sketches son idénticos salvo `BASURERO_ID` y `ALTURA_CM`: un cambio se copia a
+  los cinco. `tests/test_wokwi.py` verifica eso, las alturas de la BD, los umbrales y el margen.
 - Pines: TRIG 5, ECHO 18, potenciómetro de batería en GPIO 34 (ADC1; el ADC2 no anda con
   Wi-Fi), LEDs 25/26/27 verde/amarillo/rojo, LED azul 32 (recolección pendiente).
 - Se suscribe a `recoleccion` y `cancelacion`: orden retenida → azul encendido; mensaje

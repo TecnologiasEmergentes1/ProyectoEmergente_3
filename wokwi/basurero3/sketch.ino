@@ -10,7 +10,7 @@
 //   {prefijo}/basurero/{id}/cancelacion  mismo formato, sin retener
 // Con una orden pendiente se enciende el LED azul.
 //
-// Los proyectos wokwi/basurero1..3 comparten este archivo: solo cambian
+// Los proyectos wokwi/basurero1..5 comparten este archivo: solo cambian
 // BASURERO_ID y ALTURA_CM (tests/test_wokwi.py lo verifica).
 
 #include <WiFi.h>
@@ -19,7 +19,7 @@
 #include <time.h>
 
 // ================= Configuración de cada basurero =================
-// ALTURA_CM debe ser igual a altura_cm en backend/db.py: 1 -> 100, 2 -> 120, 3 -> 80.
+// ALTURA_CM debe ser igual a altura_cm en backend/db.py: 1 -> 100, 2 -> 120, 3 -> 80, 4 -> 100, 5 -> 100.
 const int BASURERO_ID = 3;
 const float ALTURA_CM = 80.0;
 
