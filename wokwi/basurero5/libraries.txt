@@ -1,0 +1,3 @@
+# Librerías de Wokwi (pestaña libraries.txt)
+PubSubClient
+ArduinoJson

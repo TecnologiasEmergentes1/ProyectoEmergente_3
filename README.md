@@ -2,7 +2,17 @@
 
 Monitoreo del nivel de llenado de basureros (sensor ultrasónico + ESP32 → MQTT).
 Un servidor Python valida y guarda las lecturas y envía alertas por Telegram.
-Mientras no haya hardware, `simulador/` publica lecturas falsas.
+Mientras no haya hardware, `wokwi/` simula los cinco basureros con un ESP32 en Wokwi
+(ver [wokwi/README.md](wokwi/README.md)) y `simulador/` publica lecturas falsas desde Python.
+
+## Integrantes (grupo 3)
+
+- Tania Nayeli Oliva Murillo
+- Wilmer Josué Sánchez Gómez
+- Julio Cesar Guevara
+- Daniel Eduardo Rodríguez Rápalo
+
+Proyecto de la clase de Tecnologías Emergentes.
 
 ## Preparación (Windows / PowerShell)
 
@@ -10,7 +20,7 @@ Mientras no haya hardware, `simulador/` publica lecturas falsas.
 py -3.13 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-copy .env.example .env     # y completa TELEGRAM_TOKEN / TELEGRAM_CHAT_ID (opcional)
+copy .env.example .env   
 ```
 
 Se necesita un broker MQTT en `MQTT_HOST:MQTT_PORT` (por ejemplo [Mosquitto](https://mosquitto.org/download/)).
@@ -45,6 +55,7 @@ python -m simulador.simulador --rapido --intervalo 2   # alertas en pocos minuto
 python -m simulador.simulador --falla       # el basurero 1 envía lecturas inválidas
 python -m simulador.simulador --silencio 2  # el basurero 2 deja de reportar
 python -m simulador.simulador --auto-vaciar # los llenos se vacían solos
+python -m simulador.simulador --bateria-baja 2 # el basurero 2 envía batería baja (por defecto el 1)
 ```
 
 ### Demo de la ruta
@@ -61,6 +72,48 @@ python -m simulador.simulador --demo    # en otra terminal; luego /ruta en Teleg
 
 Un basurero simulado que llega a 100 % se queda lleno hasta recibir una orden de
 recolección; entonces el camión tarda de 10 a 30 s (3 a 8 con `--rapido`).
+
+## Simulación en Wokwi
+
+La carpeta `wokwi/` tiene **5 proyectos** de ESP32 con HC-SR04, uno por basurero de
+`backend/db.py` (`basurero1/` a `basurero5/`: `sketch.ino`, `diagram.json` y
+`libraries.txt`). Los cinco sketches son iguales salvo `BASURERO_ID` y `ALTURA_CM`, y las
+pruebas lo verifican. Pasos y circuito en [wokwi/README.md](wokwi/README.md).
+
+- **Proyecto publicado:** <https://wokwi.com/projects/480266379399002113> corresponde al
+  **basurero 1** (Parque Central) y es el que se incrusta en la sección Demo de la web.
+- **Prefijo MQTT:** `ciudadlimpia`, el mismo del servidor y del simulador de Python
+  (`ciudadlimpia/basurero/{id}/nivel`).
+- **Broker:** el público `broker.hivemq.com` (puerto 1883). Para que el servidor reciba las
+  lecturas de Wokwi, en `.env` pon `MQTT_HOST=broker.hivemq.com`.
+- El LED azul indica una recolección pendiente, y el firmware también reacciona a las
+  órdenes y cancelaciones que publica el servidor.
+
+## Página web y realidad aumentada
+
+La página comercial está en `web/` (HTML, CSS y JS sin dependencias) y se publica en GitHub
+Pages con `.github/workflows/pages.yml` cada vez que cambia `web/` en `main`:
+
+- Página: <https://tecnologiasemergentes1.github.io/ProyectoEmergente_3/>
+- Realidad aumentada: <https://tecnologiasemergentes1.github.io/ProyectoEmergente_3/ar/>
+
+La pestaña **Realidad aumentada** muestra el basurero en 3D con `<model-viewer>`; desde un
+celular Android (ARCore) o un iPhone el botón «Verlo en su calle (RA)» lo coloca a tamaño
+real. El modelo (`basurero.glb`, `basurero.usdz` y `poster.webp`) está en `web/ar/modelo/`.
+Detalles en [web/README.md](web/README.md) y [web/ar/README.md](web/ar/README.md). Para que
+los enlaces funcionen, Pages debe estar activado en el repositorio (Settings → Pages →
+Source: GitHub Actions).
+
+### Modelo 3D (`modelo3d/`)
+
+`modelo3d/basurero.blend` es el archivo fuente de Blender y `modelo3d/basurero.py` el script
+que lo genera y exporta el GLB, el USDZ y el póster a `web/ar/modelo/`. Está fuera de `web/`
+a propósito, para que GitHub Pages no lo publique. Para regenerarlo, con Blender 4.2 o
+superior:
+
+```powershell
+blender -b --factory-startup -P modelo3d/basurero.py
+```
 
 ## Bot de Telegram
 
@@ -133,6 +186,17 @@ líneas. Mientras se espera la respuesta, el bot no atiende botones ni comandos.
 Sin key, ante timeout, error de red, HTTP 429 u otra respuesta distinta de 200, o si la
 respuesta no es válida, el resumen lo arma el código, termina en "(orden calculado sin IA)" y
 el motivo queda en el log. El orden es el mismo.
+
+### Batería baja
+
+Cuando una lectura válida trae `bateria_v` **por debajo de** `BATERIA_BAJA_V` (por defecto
+3.3 V; el firmware de Wokwi envía de 3.0 a 4.2 V), el servidor manda una sola alerta
+«🔋 Batería baja» por basurero a `TELEGRAM_CHAT_ID`, sin botones. El umbral se cambia con
+`BATERIA_BAJA_V` en el `.env`. No se repite hasta que el
+voltaje vuelva a 3.3 V o más y luego baje otra vez. Si el servidor se reinicia con la batería
+aún baja, avisa una vez más. `/estado` muestra la batería de cada basurero y marca los que
+están bajo el umbral. El simulador normal baja de 4.1 V a un piso de 3.3 V, así que no
+dispara la alerta; `--bateria-baja [ID]` sí.
 
 ### Pronóstico de llenado
 
@@ -214,6 +278,9 @@ vaciar la cola durante 5 segundos como máximo. La cola vive en memoria.
 python -m pytest
 ```
 
+Hoy son **438 pruebas** y pasan todas. Cubren el servidor, las alertas (incluida la de
+batería), el bot, el agente, el simulador, los sketches de Wokwi y los archivos del modelo 3D.
+
 ## Contrato MQTT
 
 Tema `ciudadlimpia/basurero/{id}/nivel`, mensaje:
@@ -229,3 +296,15 @@ ignorar. Una cancelación se avisa además, sin retener, en
 
 Estados: verde 0–69, amarillo 70–89, rojo 90–100. Las coordenadas de los basureros
 de ejemplo son simuladas (no son la ubicación real de esos lugares).
+
+## Limitaciones del prototipo
+
+- **Coordenadas simuladas:** las ubicaciones de los basureros y de la entrada y salida del
+  camión no son reales, y las distancias de la ruta son en línea recta (no por calles).
+- **Broker público sin autenticación:** `broker.hivemq.com` lo puede leer y escribir
+  cualquiera, y el prefijo `ciudadlimpia` no está protegido. No se deben mandar datos
+  sensibles; para un uso real hace falta un broker propio con usuario, contraseña y TLS.
+- **Sin hardware físico:** todo corre con el ESP32 simulado en Wokwi y con el simulador de
+  Python. Falta calibrar el HC-SR04 y montar la batería y el panel solar reales.
+- La cola de mensajes de Telegram y el estado de las alertas viven en memoria: se pierden al
+  reiniciar el servidor.

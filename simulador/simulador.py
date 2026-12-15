@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 
 from dotenv import load_dotenv
 
+from backend.alertas import umbral_bateria_baja
 from backend.db import BASUREROS_EJEMPLO
 
 NIVELES_INICIALES = {1: 20.0, 2: 45.0, 3: 60.0, 4: 30.0, 5: 50.0}
@@ -28,6 +29,17 @@ NIVEL_VACIADO = (0, 8)
 
 def topico(bid: int) -> str:
     return f"ciudadlimpia/basurero/{bid}/nivel"
+
+
+def bateria_simulada(bid: int, rondas: int, bateria_baja_id: int | None = None,
+                     umbral: float | None = None) -> float:
+    """Voltaje de la ronda. Baja de 4.1 V hasta un piso de 3.3 V: con el umbral
+    por defecto (3.3 V, alerta solo POR DEBAJO) nunca dispara la alerta. El
+    basurero bateria_baja_id (--bateria-baja) envía 0.2 V menos que el umbral."""
+    umbral = umbral_bateria_baja() if umbral is None else umbral
+    if bid == bateria_baja_id:
+        return max(0.0, umbral - 0.2)
+    return max(3.3, 4.1 - rondas * 0.002)
 
 
 def _ahora() -> str:
@@ -114,6 +126,9 @@ def main():
                    help="el nivel sube rápido para ver alertas en minutos")
     p.add_argument("--falla", type=int, nargs="?", const=1, metavar="ID",
                    help="el basurero ID (por defecto 1) envía lecturas inválidas")
+    p.add_argument("--bateria-baja", type=int, nargs="?", const=1, metavar="ID",
+                   help="el basurero ID (por defecto 1) envía batería por debajo de "
+                        "BATERIA_BAJA_V")
     p.add_argument("--silencio", type=int, metavar="ID",
                    help="el basurero ID deja de reportar")
     p.add_argument("--auto-vaciar", action="store_true",
@@ -161,7 +176,7 @@ def main():
                 if b.id == a.falla:
                     payload, etiqueta = mensaje_invalido(b, rondas), "INVÁLIDA"
                 else:
-                    bateria = max(3.3, 4.1 - rondas * 0.002)
+                    bateria = bateria_simulada(b.id, rondas, a.bateria_baja)
                     payload = mensaje_valido(b, nivel, bateria)
                     etiqueta = f"{nivel:.1f}%"
                 cli.publish(topico(b.id), payload)

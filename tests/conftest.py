@@ -22,12 +22,15 @@ class NotificadorFalso:
     def __init__(self):
         self.enviados = []
         self.avisos = []
+        self.baterias = []
 
     def enviar_aviso(self, texto):
         self.avisos.append(texto)
 
-    def enviar_alerta(self, basurero, tipo, nivel_pct, ts):
+    def enviar_alerta(self, basurero, tipo, nivel_pct, ts, bateria_v=None):
         self.enviados.append((basurero.id, tipo, nivel_pct))
+        if bateria_v is not None:
+            self.baterias.append((basurero.id, bateria_v))
 
     def tipos(self):
         return [t for _, t, _ in self.enviados]
@@ -41,7 +44,8 @@ def sin_llm(monkeypatch):
                 "RUTA_ENTRADA_LAT", "RUTA_ENTRADA_LON", "RUTA_SALIDA_LAT",
                 "RUTA_SALIDA_LON", "RUTA_DESVIO_MAX_KM", "AGENTE_PROACTIVO",
                 "AGENTE_MIN_ROJOS", "AGENTE_COOLDOWN_MIN", "AGENTE_HORA_FIJA",
-                "AGENTE_REVISION_SEG", "PREDICCION_MIN_LECTURAS"):
+                "AGENTE_REVISION_SEG", "PREDICCION_MIN_LECTURAS",
+                "BATERIA_BAJA_V"):
         monkeypatch.delenv(var, raising=False)
 
 
