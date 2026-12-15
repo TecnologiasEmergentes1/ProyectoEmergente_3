@@ -84,7 +84,7 @@
   var contenedorWokwi = document.getElementById("wokwi");
 
   function cargarWokwi() {
-    if (!CONFIG.WOKWI_URL || contenedorWokwi.dataset.cargado) return;
+    if (!CONFIG.WOKWI_URL || !contenedorWokwi || contenedorWokwi.dataset.cargado) return;
     contenedorWokwi.dataset.cargado = "1";
     var iframe = document.createElement("iframe");
     iframe.src = CONFIG.WOKWI_URL;
@@ -113,7 +113,7 @@
     }, { rootMargin: "0px 0px -10% 0px" });
 
     animables.forEach(function (el) { observer.observe(el); });
-    if (CONFIG.WOKWI_URL) observer.observe(contenedorWokwi);
+    if (CONFIG.WOKWI_URL && contenedorWokwi) observer.observe(contenedorWokwi);
   } else {
     animables.forEach(function (el) { el.classList.add("is-visible"); });
     cargarWokwi();
