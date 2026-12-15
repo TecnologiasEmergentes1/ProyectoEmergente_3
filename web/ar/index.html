@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Realidad aumentada | Ciudad Limpia</title>
+  <meta name="description" content="Mira el basurero inteligente de Ciudad Limpia en 3D y ponlo en tu calle con realidad aumentada.">
+  <meta name="theme-color" content="#0f766e">
+
+  <meta property="og:title" content="Realidad aumentada | Ciudad Limpia">
+  <meta property="og:description" content="Mira el basurero inteligente en 3D y ponlo en tu calle con realidad aumentada.">
+  <meta property="og:type" content="website">
+
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../css/styles.css">
+
+  <!-- Google Analytics: el ID se configura en js/analytics.js -->
+  <script src="../js/analytics.js"></script>
+
+  <!-- Visor 3D y RA de Google (versión fijada) -->
+  <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/4.0.0/model-viewer.min.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#contenido">Saltar al contenido</a>
+
+  <!-- ============ ENCABEZADO ============ -->
+  <header class="header" id="inicio">
+    <div class="container header__inner">
+      <a href="../" class="logo" aria-label="Ciudad Limpia, ir al inicio">
+        <img src="../assets/img/logo.svg" alt="" width="36" height="36">
+        <span>Ciudad<strong>Limpia</strong></span>
+      </a>
+
+      <button class="nav-toggle" aria-expanded="false" aria-controls="menu" aria-label="Abrir menú">
+        <span></span><span></span><span></span>
+      </button>
+
+      <nav class="nav" id="menu" aria-label="Principal">
+        <a href="../#como-funciona">Cómo funciona</a>
+        <a href="../#beneficios">Beneficios</a>
+        <a href="../#demo">Demo</a>
+        <a href="../#precios">Precios</a>
+        <a href="./" aria-current="page">Realidad aumentada</a>
+        <a href="../#contacto" class="btn btn--small btn--primary" data-contact data-track="contacto_menu">Contáctanos</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="contenido">
+
+    <!-- ============ VISOR 3D / RA ============ -->
+    <section class="section" id="realidad-aumentada">
+      <div class="container">
+        <header class="section__head">
+          <span class="eyebrow">Realidad aumentada</span>
+          <h1 class="ar-titulo">Ponlo en tu calle</h1>
+          <p>Gira el basurero inteligente en 3D o, desde tu celular, colócalo a tamaño real
+            frente a ti con la cámara.</p>
+        </header>
+
+        <div class="ar-visor">
+          <!-- El modelo lo pone js/ar.js si los archivos de modelo/ ya están publicados. -->
+          <model-viewer id="visor" hidden
+            data-src="modelo/basurero.glb"
+            data-ios-src="modelo/basurero.usdz"
+            data-poster="modelo/poster.webp"
+            alt="Basurero Ciudad Limpia con la caja del sensor, LEDs de estado y panel solar"
+            ar ar-modes="webxr scene-viewer quick-look"
+            ar-placement="floor" ar-scale="fixed"
+            camera-controls touch-action="pan-y" shadow-intensity="1">
+            <button slot="ar-button" class="btn btn--primary ar-boton" data-track="ver_ra">
+              Verlo en su calle (RA)
+            </button>
+          </model-viewer>
+
+          <div class="sim-placeholder" id="ar-espera">
+            <span aria-hidden="true">📦</span>
+            <strong>Modelo 3D próximamente</strong>
+            <p>Aquí podrás girar el basurero y verlo en tu calle con realidad aumentada.</p>
+          </div>
+        </div>
+
+        <p class="ar-aviso" id="ar-aviso" hidden>
+          📱 Para verlo en tu calle, abre esta página en un celular Android con ARCore o en un
+          iPhone. Aquí puedes girarlo con el mouse y acercarlo con la rueda.
+        </p>
+
+        <div class="ar-info">
+          <div class="feature">
+            <h3>Cómo verlo en RA</h3>
+            <ol class="ar-pasos">
+              <li>Abre esta página en tu celular.</li>
+              <li>Toca <strong>Verlo en su calle (RA)</strong> y da permiso a la cámara.</li>
+              <li>Apunta al piso y mueve un poco el celular hasta que aparezca el basurero.</li>
+            </ol>
+          </div>
+          <div class="feature">
+            <h3>Qué estás viendo</h3>
+            <p>Un basurero a tamaño real con la caja del sensor ultrasónico en la tapa, los LEDs
+              de estado (verde, amarillo, rojo y azul de recolección pendiente) y el panel solar
+              que lo mantiene encendido.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ CONTACTO ============ -->
+    <section class="section cta" id="contacto">
+      <div class="container cta__inner">
+        <h2>¿Te imaginas uno en tu ciudad?</h2>
+        <p>Cuéntanos cuántos basureros quieres monitorear y te preparamos una propuesta sin compromiso.</p>
+        <a href="../#contacto" class="btn btn--light btn--large" data-contact data-track="contacto_cta">Contáctanos</a>
+      </div>
+    </section>
+  </main>
+
+  <!-- ============ PIE ============ -->
+  <footer class="footer">
+    <div class="container footer__inner">
+      <a href="../" class="logo logo--light">
+        <img src="../assets/img/logo.svg" alt="" width="28" height="28">
+        <span>Ciudad<strong>Limpia</strong></span>
+      </a>
+      <p>Sistema inteligente de gestión de residuos · Proyecto de Tecnologías Emergentes</p>
+      <p>&copy; <span id="year">2026</span> Ciudad Limpia</p>
+    </div>
+  </footer>
+
+  <script src="../js/main.js"></script>
+  <script src="../js/ar.js"></script>
+</body>
+</html>

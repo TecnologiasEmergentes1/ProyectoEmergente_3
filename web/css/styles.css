@@ -422,6 +422,57 @@ code {
 .sim-placeholder strong { color: var(--text); font-size: 1.1rem; }
 .sim-placeholder p { margin: 0.3rem 0 0; }
 
+/* ---------- Realidad aumentada (ar/index.html) ---------- */
+.nav a[aria-current="page"] { color: var(--primary); font-weight: 600; }
+
+.ar-titulo { font-size: clamp(1.7rem, 3.5vw, 2.4rem); letter-spacing: -0.01em; }
+
+.ar-visor {
+  position: relative;
+  height: 520px;
+  max-width: 860px;
+  margin: 0 auto;
+  border-radius: var(--radius);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg-alt);
+}
+.ar-visor [hidden] { display: none !important; }
+.ar-visor model-viewer {
+  width: 100%;
+  height: 100%;
+  --poster-color: transparent;
+}
+
+.ar-boton {
+  position: absolute;
+  bottom: 1.25rem;
+  left: 0;
+  right: 0;
+  width: max-content;
+  margin: 0 auto;
+}
+
+.ar-aviso {
+  max-width: 860px;
+  margin: 1rem auto 0;
+  padding: 0.9rem 1.2rem;
+  border-radius: var(--radius-small);
+  background: var(--primary-light);
+  color: var(--primary-dark);
+  text-align: center;
+}
+.ar-aviso[hidden] { display: none; }
+
+.ar-info {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 1.5rem;
+  max-width: 860px;
+  margin: 2.5rem auto 0;
+}
+.ar-pasos { margin: 0; padding-left: 1.2rem; color: var(--text-muted); display: grid; gap: 0.4rem; }
+
 /* ---------- Precios ---------- */
 .pricing {
   display: grid;
@@ -513,7 +564,8 @@ code {
   .demo__video { max-width: 340px; margin: 0 auto; width: 100%; }
 }
 
-@media (max-width: 768px) {
+/* Menú desplegable (☰) hasta 960 px: con 6 enlaces no caben en una línea. */
+@media (max-width: 960px) {
   .nav-toggle { display: flex; }
 
   .nav {
@@ -533,12 +585,15 @@ code {
   .nav.is-open { display: flex; }
   .nav a:not(.btn) { padding: 0.85rem 0; border-bottom: 1px solid var(--border); }
   .nav .btn { margin-top: 1rem; }
+}
 
+@media (max-width: 768px) {
   .hero { padding: 3rem 0 4rem; }
   .section { padding: 3.5rem 0; }
   .steps { grid-template-columns: 1fr; }
   .pricing { grid-template-columns: minmax(0, 420px); }
   .footer__inner { flex-direction: column; text-align: center; }
+  .ar-info { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 480px) {
@@ -546,6 +601,7 @@ code {
   .hero__actions .btn { width: 100%; }
   .bin { grid-template-columns: 6.5rem 1fr 2.6rem; }
   .sim-frame { min-height: 380px; }
+  .ar-visor { height: 420px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

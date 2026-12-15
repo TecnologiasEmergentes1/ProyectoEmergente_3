@@ -10,8 +10,17 @@ web/
 ├── css/styles.css      estilos y diseño responsivo
 ├── js/main.js          menú móvil, botones de contacto, simulador Wokwi, animaciones
 ├── js/analytics.js     Google Analytics 4 y eventos de clic
+├── js/ar.js            visor 3D de la página de realidad aumentada
+├── ar/index.html       pestaña «Realidad aumentada»: modelo 3D con <model-viewer> y botón de RA
 └── assets/             logo y favicon (SVG)
 ```
+
+### Pestaña de realidad aumentada (`ar/`)
+
+`ar/index.html` muestra el modelo de `ar/modelo/` (`basurero.glb`, `basurero.usdz` y
+`poster.webp`, de la rama `realidad-aumentada`). Mientras esos archivos no estén en `main`,
+la página muestra «Modelo 3D próximamente»; al fusionarlos, el modelo aparece solo, sin
+tocar el HTML. En computadora sale un aviso para abrirla en el celular, porque ahí no hay RA.
 
 ## Verla en local
 
@@ -42,8 +51,8 @@ para ese proyecto.
 
 ### Eventos que se registran en Analytics
 
-`contacto_menu`, `contacto_hero`, `contacto_precios`, `contacto_cta`, `ver_demo`, `video_youtube`
-(atributos `data-track` en `index.html`).
+`contacto_menu`, `contacto_hero`, `contacto_precios`, `contacto_cta`, `ver_demo`, `video_youtube`,
+`ver_ra_menu` y `ver_ra` (atributos `data-track` en `index.html` y `ar/index.html`).
 
 ## Publicación (GitHub Pages)
 
