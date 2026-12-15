@@ -20,7 +20,7 @@
        Vacío = se muestra el aviso "Simulador próximamente".
      ------------------------------------------------------- */
   var CONFIG = {
-    CONTACT_URL: "", // <-- MARCADOR
+    CONTACT_URL: "https://wa.me/50497774963?text=Hola,%20quiero%20una%20cotizaci%C3%B3n%20de%20Ciudad%20Limpia",
     WOKWI_URL: ""    // <-- MARCADOR
   };
 
