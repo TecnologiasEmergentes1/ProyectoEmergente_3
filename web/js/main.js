@@ -21,7 +21,7 @@
      ------------------------------------------------------- */
   var CONFIG = {
     CONTACT_URL: "https://wa.me/50497774963?text=Hola,%20quiero%20una%20cotizaci%C3%B3n%20de%20Ciudad%20Limpia",
-    WOKWI_URL: ""    // <-- MARCADOR
+    WOKWI_URL: "https://wokwi.com/projects/480266379399002113"
   };
 
   /* ---------- Botones de contacto ---------- */
