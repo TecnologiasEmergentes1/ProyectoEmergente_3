@@ -28,7 +28,10 @@ pull requests.
 - `simulador/simulador.py` — sensores falsos en Python; respaldo para la demo.
 - `wokwi/basurero{1..5}/` — un proyecto Wokwi por basurero: `sketch.ino`, `diagram.json`,
   `libraries.txt`. Guía de uso en `wokwi/README.md`.
-- `tests/` — pytest. **`python -m pytest` debe pasar completo siempre** (399 pruebas hoy).
+- `web/ar/` — realidad aumentada (punto 6 de la consigna). `modelo/basurero.py` genera con
+  Blender el `.blend`, `.glb`, `.usdz` y el póster. Estado y pasos siguientes en
+  `web/ar/README.md`. Rama `realidad-aumentada`.
+- `tests/` — pytest. **`python -m pytest` debe pasar completo siempre** (403 pruebas hoy).
 
 ## Contrato MQTT (no cambiarlo: el servidor rechaza otro formato)
 
