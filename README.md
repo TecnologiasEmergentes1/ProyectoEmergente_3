@@ -2,7 +2,8 @@
 
 Monitoreo del nivel de llenado de basureros (sensor ultrasónico + ESP32 → MQTT).
 Un servidor Python valida y guarda las lecturas y envía alertas por Telegram.
-Mientras no haya hardware, `simulador/` publica lecturas falsas.
+Mientras no haya hardware, `wokwi/` simula los cinco basureros con un ESP32 en Wokwi
+(ver [wokwi/README.md](wokwi/README.md)) y `simulador/` publica lecturas falsas desde Python.
 
 ## Preparación (Windows / PowerShell)
 
@@ -10,7 +11,7 @@ Mientras no haya hardware, `simulador/` publica lecturas falsas.
 py -3.13 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-copy .env.example .env     # y completa TELEGRAM_TOKEN / TELEGRAM_CHAT_ID (opcional)
+copy .env.example .env   
 ```
 
 Se necesita un broker MQTT en `MQTT_HOST:MQTT_PORT` (por ejemplo [Mosquitto](https://mosquitto.org/download/)).
@@ -45,6 +46,7 @@ python -m simulador.simulador --rapido --intervalo 2   # alertas en pocos minuto
 python -m simulador.simulador --falla       # el basurero 1 envía lecturas inválidas
 python -m simulador.simulador --silencio 2  # el basurero 2 deja de reportar
 python -m simulador.simulador --auto-vaciar # los llenos se vacían solos
+python -m simulador.simulador --bateria-baja 2 # el basurero 2 envía batería baja (por defecto el 1)
 ```
 
 ### Demo de la ruta
@@ -133,6 +135,16 @@ líneas. Mientras se espera la respuesta, el bot no atiende botones ni comandos.
 Sin key, ante timeout, error de red, HTTP 429 u otra respuesta distinta de 200, o si la
 respuesta no es válida, el resumen lo arma el código, termina en "(orden calculado sin IA)" y
 el motivo queda en el log. El orden es el mismo.
+
+### Batería baja
+
+Cuando una lectura válida trae `bateria_v` **por debajo de** `BATERIA_BAJA_V` (por defecto
+3.3 V; el firmware de Wokwi envía de 3.0 a 4.2 V), el servidor manda una sola alerta
+«🔋 Batería baja» por basurero a `TELEGRAM_CHAT_ID`, sin botones. No se repite hasta que el
+voltaje vuelva a 3.3 V o más y luego baje otra vez. Si el servidor se reinicia con la batería
+aún baja, avisa una vez más. `/estado` muestra la batería de cada basurero y marca los que
+están bajo el umbral. El simulador normal baja de 4.1 V a un piso de 3.3 V, así que no
+dispara la alerta; `--bateria-baja [ID]` sí.
 
 ### Pronóstico de llenado
 

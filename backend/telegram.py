@@ -30,6 +30,7 @@ _TITULOS = {
     "rojo": "🔴 ALERTA: basurero lleno, requiere recolección",
     "sin_comunicacion": "📡 ALERTA TÉCNICA: basurero sin comunicación",
     "sensor_falla": "🛠️ ALERTA TÉCNICA: sensor con falla",
+    "bateria_baja": "🔋 Batería baja",
 }
 
 
@@ -51,13 +52,16 @@ def hora_corta(dt: datetime) -> str:
 
 
 def formatear_mensaje(basurero, tipo: str, nivel_pct: float | None, ts: str,
-                      prediccion: str | None = None) -> str:
+                      prediccion: str | None = None,
+                      bateria_v: float | None = None) -> str:
     lineas = [
         _TITULOS.get(tipo, f"ALERTA ({tipo})"),
         f"Basurero: {basurero.nombre} (#{basurero.id})",
     ]
     if nivel_pct is not None:
         lineas.append(f"Nivel: {nivel_pct:.1f}%")
+    if bateria_v is not None:
+        lineas.append(f"Batería: {bateria_v:.2f} V")
     if tipo in ("amarillo", "rojo"):
         lineas.append(f"Estado: {tipo.upper()}")
     if prediccion:
@@ -183,7 +187,7 @@ class Telegram:
         return [True] * len(llamadas)
 
     # ---- alertas ----
-    def enviar_alerta(self, basurero, tipo, nivel_pct, ts) -> bool:
+    def enviar_alerta(self, basurero, tipo, nivel_pct, ts, bateria_v=None) -> bool:
         prediccion = None
         # Las alertas técnicas no la llevan: sin lecturas fiables no hay ritmo.
         if self.predecir and tipo in ("amarillo", "rojo"):
@@ -191,7 +195,7 @@ class Telegram:
                 prediccion = self.predecir(basurero.id, nivel_pct)
             except Exception:  # la alerta sale igual
                 log.exception("No se pudo calcular la predicción")
-        texto = formatear_mensaje(basurero, tipo, nivel_pct, ts, prediccion)
+        texto = formatear_mensaje(basurero, tipo, nivel_pct, ts, prediccion, bateria_v)
         if not self.configurado:
             log.warning("Telegram no configurado; alerta solo en consola:\n%s", texto)
             return False

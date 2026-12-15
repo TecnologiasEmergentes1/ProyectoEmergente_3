@@ -2,6 +2,7 @@
 probar sin MQTT, sin Telegram y sin esperar tiempo real."""
 import json
 import logging
+import os
 import threading
 from collections import deque
 from contextlib import contextmanager
@@ -16,11 +17,29 @@ log = logging.getLogger("alertas")
 AMARILLO, ROJO = estados.AMARILLO, estados.ROJO
 SIN_COMUNICACION, SENSOR_FALLA = "sin_comunicacion", "sensor_falla"
 RECORDATORIO = "recordatorio"
+BATERIA_BAJA = "bateria_baja"
+BATERIA_BAJA_POR_DEFECTO_V = 3.3
 
 # Resultados de asignar_recoleccion
 CREADA, YA_PENDIENTE, YA_VACIO = "creada", "ya_pendiente", "ya_vacio"
 # Resultados de confirmar_vaciado_manual
 CONFIRMADO, YA_REGISTRADO, SIN_FALLA = "confirmado", "ya_registrado", "sin_falla"
+
+
+def umbral_bateria_baja() -> float:
+    """BATERIA_BAJA_V del entorno (voltios); 3.3 si falta o no es un número."""
+    crudo = os.getenv("BATERIA_BAJA_V", "").strip()
+    if not crudo:
+        return BATERIA_BAJA_POR_DEFECTO_V
+    try:
+        valor = float(crudo)
+    except ValueError:
+        valor = float("nan")
+    if not valor > 0:  # también descarta nan e inf negativo
+        log.warning("BATERIA_BAJA_V=%r no es válida; se usa %s V",
+                    crudo, BATERIA_BAJA_POR_DEFECTO_V)
+        return BATERIA_BAJA_POR_DEFECTO_V
+    return valor
 
 
 def ahora_utc() -> datetime:
@@ -64,6 +83,7 @@ class _Estado:
     ultimo_rojo: datetime | None = None
     invalidas: int = 0
     falla_avisada: bool = False
+    bateria_avisada: bool = False
     ultimo_reporte: datetime | None = None
     sin_com_avisado: bool = False
 
@@ -75,8 +95,10 @@ class MotorAlertas:
                  fallas_max=3,
                  ventana_vaciado=timedelta(minutes=5),
                  plazo_recordatorio=timedelta(minutes=60),
-                 publicar=None):
-        """publicar(topico, payload, retain): salida MQTT; no debe bloquear."""
+                 publicar=None, bateria_baja_v: float | None = None):
+        """publicar(topico, payload, retain): salida MQTT; no debe bloquear.
+        bateria_baja_v: alerta si bateria_v queda POR DEBAJO de este voltaje
+        (None = BATERIA_BAJA_V del entorno, 3.3 V por defecto)."""
         self.db = db
         self.notificador = notificador
         self.reloj = reloj
@@ -86,6 +108,8 @@ class MotorAlertas:
         self.ventana_vaciado = ventana_vaciado
         self.plazo_recordatorio = plazo_recordatorio
         self.publicar = publicar
+        self.bateria_baja_v = (umbral_bateria_baja() if bateria_baja_v is None
+                               else bateria_baja_v)
         self._lock = threading.Lock()
         self._salida: deque = deque()  # mensajes de Telegram por enviar
         self._est: dict[int, _Estado] = {}
@@ -122,12 +146,14 @@ class MotorAlertas:
             except Exception:
                 log.exception("Falló el notificador; se continúa")
 
-    def _emitir(self, basurero, tipo, nivel_pct, ts_aviso: str):
+    def _emitir(self, basurero, tipo, nivel_pct, ts_aviso: str, bateria_v=None):
         self.db.registrar_alerta(basurero.id, tipo, nivel_pct,
                                  self.reloj().isoformat())
         log.info("Alerta %s basurero %s nivel=%s", tipo, basurero.id, nivel_pct)
-        self._salida.append((self.notificador.enviar_alerta,
-                             (basurero, tipo, nivel_pct, ts_aviso)))
+        args = (basurero, tipo, nivel_pct, ts_aviso)
+        if bateria_v is not None:  # solo la alerta de batería lo lleva
+            args += (bateria_v,)
+        self._salida.append((self.notificador.enviar_alerta, args))
 
     def _avisar(self, texto: str):
         log.info("Aviso: %s", texto)
@@ -179,6 +205,17 @@ class MotorAlertas:
                 st.amarillo_avisado = False
                 st.ultimo_rojo = None
             st.nivel_previo = lectura.nivel_pct
+
+            # Batería: una sola alerta por debajo del umbral (estrictamente);
+            # se rearma cuando el voltaje vuelve a ser >= umbral.
+            if lectura.bateria_v < self.bateria_baja_v:
+                if not st.bateria_avisada:
+                    st.bateria_avisada = True
+                    self._emitir(basurero, BATERIA_BAJA, lectura.nivel_pct,
+                                 lectura.ts, lectura.bateria_v)
+                    emitidas.append(BATERIA_BAJA)
+            else:
+                st.bateria_avisada = False
 
             estado = estados.estado_de(lectura.nivel_pct)
             if estado == estados.VERDE:

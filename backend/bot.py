@@ -111,8 +111,16 @@ class Bot:
                 lineas.append(f"{_ICONO[est]} {b.nombre} (#{b.id}): {nivel:.1f}% "
                               f"- {est.upper()} (últ. lectura {hora_local(ts)})\n"
                               f"   Pronóstico: "
-                              f"{datos.pronostico_de(self.db, b.id, nivel, ahora)}")
+                              f"{datos.pronostico_de(self.db, b.id, nivel, ahora)}\n"
+                              f"   Batería: {self._texto_bateria(b.id)}")
         return "\n".join(lineas)
+
+    def _texto_bateria(self, bid: int) -> str:
+        v = self.db.ultima_bateria(bid)
+        if v is None:
+            return "sin datos"
+        baja = " 🔋 BAJA" if v < self.motor.bateria_baja_v else ""
+        return f"{v:.2f} V{baja}"
 
     def texto_criticos(self) -> str:
         rojos = [(b, n, ts) for b, n, ts in self.db.ultimas_lecturas()
