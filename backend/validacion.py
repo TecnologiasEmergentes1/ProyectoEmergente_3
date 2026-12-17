@@ -1,4 +1,10 @@
-"""Validación de mensajes MQTT. Sin dependencias de red ni de base de datos."""
+"""Validación de mensajes MQTT.
+
+Este módulo no depende de red ni de base de datos: recibe el payload crudo y
+aplica las reglas del contrato. Si la lectura es válida devuelve una `Lectura`;
+si no, lanza `ErrorValidacion` (o `Duplicado` para el caso especial de ts+id).
+"""
+
 import json
 import math
 import os
@@ -8,35 +14,23 @@ from datetime import datetime
 from functools import lru_cache
 from typing import Callable
 
+# Configuración por defecto del contrato MQTT
 PREFIJO_MQTT_POR_DEFECTO = "ciudadlimpia"
 MARGEN_DISTANCIA_CM = 5
 
 
-def prefijo_mqtt() -> str:
-    """Prefijo MQTT configurable por entorno (por defecto 'ciudadlimpia')."""
-    p = os.getenv("MQTT_PREFIJO", PREFIJO_MQTT_POR_DEFECTO).strip()
-    return p or PREFIJO_MQTT_POR_DEFECTO
-
-
-@lru_cache(maxsize=None)
-def _patron_topico(prefijo: str) -> re.Pattern[str]:
-    return re.compile(rf"^{re.escape(prefijo)}/basurero/(\d+)/nivel$")
-
-
-# Compatibilidad: patrón por defecto.
-_TOPICO = _patron_topico(PREFIJO_MQTT_POR_DEFECTO)
-
-
 class ErrorValidacion(Exception):
-    """Lectura inválida (cuenta para la detección de sensor con falla)."""
+    """La lectura no cumple el contrato (cuenta para falla de sensor)."""
 
 
 class Duplicado(ErrorValidacion):
-    """Mismo basurero y mismo ts. Se descarta pero NO indica falla del sensor."""
+    """Mismo basurero y mismo timestamp: se descarta sin contar como falla."""
 
 
 @dataclass(frozen=True)
 class Lectura:
+    """Lectura validada y lista para guardar/procesar."""
+
     basurero_id: int
     nivel_pct: float
     distancia_cm: float
@@ -44,16 +38,81 @@ class Lectura:
     ts: str
 
 
+def prefijo_mqtt() -> str:
+    """Prefijo MQTT configurable por entorno (por defecto 'ciudadlimpia')."""
+    prefijo = os.getenv("MQTT_PREFIJO", PREFIJO_MQTT_POR_DEFECTO).strip()
+    return prefijo or PREFIJO_MQTT_POR_DEFECTO
+
+
+@lru_cache(maxsize=None)
+def _patron_topico(prefijo: str) -> re.Pattern[str]:
+    """Compila (y cachea) el patrón de tópico para un prefijo dado."""
+    return re.compile(rf"^{re.escape(prefijo)}/basurero/(\d+)/nivel$")
+
+
+# Compatibilidad: patrón por defecto precalculado.
+_TOPICO = _patron_topico(PREFIJO_MQTT_POR_DEFECTO)
+
+
 def id_desde_topico(topico: str, prefijo: str | None = None) -> int | None:
-    m = _patron_topico(prefijo or prefijo_mqtt()).match(topico)
-    return int(m.group(1)) if m else None
+    """Extrae el id del basurero desde el tópico MQTT.
+
+    Devuelve None si el tópico no coincide con el formato esperado.
+    """
+    patron = _patron_topico(prefijo or prefijo_mqtt())
+    coincidencia = patron.match(topico)
+    if coincidencia is None:
+        return None
+    return int(coincidencia.group(1))
 
 
-def _numero(datos: dict, campo: str) -> float:
-    v = datos.get(campo)
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+def _cargar_json(crudo: bytes | str) -> dict:
+    try:
+        datos = json.loads(crudo)
+    except (ValueError, TypeError) as exc:
+        raise ErrorValidacion(f"JSON mal formado: {exc}") from None
+    if not isinstance(datos, dict):
+        raise ErrorValidacion("el JSON no es un objeto")
+    return datos
+
+
+def _leer_numero(datos: dict, campo: str) -> float:
+    valor = datos.get(campo)
+    es_numero = isinstance(valor, (int, float)) and not isinstance(valor, bool)
+    if not es_numero or not math.isfinite(valor):
         raise ErrorValidacion(f"campo '{campo}' ausente o no numérico")
-    return float(v)
+    return float(valor)
+
+
+def _leer_id(datos: dict) -> int:
+    valor = datos.get("id")
+    if isinstance(valor, bool) or not isinstance(valor, int):
+        raise ErrorValidacion("campo 'id' ausente o no entero")
+    return valor
+
+
+def _leer_ts(datos: dict) -> str:
+    valor = datos.get("ts")
+    if not isinstance(valor, str):
+        raise ErrorValidacion("campo 'ts' ausente")
+    try:
+        datetime.fromisoformat(valor)
+    except ValueError:
+        raise ErrorValidacion(f"ts no es ISO 8601: {valor!r}") from None
+    return valor
+
+
+def _validar_rangos(nivel: float, distancia: float, altura_cm: float) -> None:
+    if not 0 <= nivel <= 100:
+        raise ErrorValidacion(f"nivel_pct fuera de rango: {nivel}")
+    if distancia < 0:
+        raise ErrorValidacion(f"distancia_cm negativa: {distancia}")
+    limite_distancia = altura_cm + MARGEN_DISTANCIA_CM
+    if distancia > limite_distancia:
+        raise ErrorValidacion(
+            f"distancia_cm {distancia} mayor que altura {altura_cm} + "
+            f"{MARGEN_DISTANCIA_CM}"
+        )
 
 
 def validar_lectura(
@@ -62,41 +121,32 @@ def validar_lectura(
     id_topico: int | None = None,
     ya_existe: Callable[[int, str], bool] | None = None,
 ) -> Lectura:
-    """Devuelve la Lectura o lanza ErrorValidacion / Duplicado."""
-    try:
-        datos = json.loads(crudo)
-    except (ValueError, TypeError) as e:
-        raise ErrorValidacion(f"JSON mal formado: {e}") from None
-    if not isinstance(datos, dict):
-        raise ErrorValidacion("el JSON no es un objeto")
+    """Valida un mensaje MQTT y devuelve una Lectura.
 
-    bid = datos.get("id")
-    if isinstance(bid, bool) or not isinstance(bid, int):
-        raise ErrorValidacion("campo 'id' ausente o no entero")
-    if id_topico is not None and bid != id_topico:
-        raise ErrorValidacion(f"id {bid} no coincide con el tema ({id_topico})")
+    Lanza:
+    - Duplicado: si ya existe una lectura con el mismo (id, ts).
+    - ErrorValidacion: si el mensaje no cumple el contrato.
+    """
+    datos = _cargar_json(crudo)
 
-    nivel = _numero(datos, "nivel_pct")
-    distancia = _numero(datos, "distancia_cm")
-    bateria = _numero(datos, "bateria_v")
+    basurero_id = _leer_id(datos)
+    if id_topico is not None and basurero_id != id_topico:
+        raise ErrorValidacion(f"id {basurero_id} no coincide con el tema ({id_topico})")
 
-    ts = datos.get("ts")
-    if not isinstance(ts, str):
-        raise ErrorValidacion("campo 'ts' ausente")
-    try:
-        datetime.fromisoformat(ts)
-    except ValueError:
-        raise ErrorValidacion(f"ts no es ISO 8601: {ts!r}") from None
+    nivel = _leer_numero(datos, "nivel_pct")
+    distancia = _leer_numero(datos, "distancia_cm")
+    bateria = _leer_numero(datos, "bateria_v")
+    ts = _leer_ts(datos)
 
-    if not 0 <= nivel <= 100:
-        raise ErrorValidacion(f"nivel_pct fuera de rango: {nivel}")
-    if distancia < 0:
-        raise ErrorValidacion(f"distancia_cm negativa: {distancia}")
-    if distancia > altura_cm + MARGEN_DISTANCIA_CM:
-        raise ErrorValidacion(
-            f"distancia_cm {distancia} mayor que altura {altura_cm} + "
-            f"{MARGEN_DISTANCIA_CM}")
-    if ya_existe is not None and ya_existe(bid, ts):
-        raise Duplicado(f"lectura duplicada ({bid}, {ts})")
+    _validar_rangos(nivel, distancia, altura_cm)
 
-    return Lectura(bid, nivel, distancia, bateria, ts)
+    if ya_existe is not None and ya_existe(basurero_id, ts):
+        raise Duplicado(f"lectura duplicada ({basurero_id}, {ts})")
+
+    return Lectura(
+        basurero_id=basurero_id,
+        nivel_pct=nivel,
+        distancia_cm=distancia,
+        bateria_v=bateria,
+        ts=ts,
+    )
