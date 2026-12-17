@@ -81,7 +81,7 @@ def _lineas_ruta(propuesta: dict, por_id: dict) -> list[str]:
 
     for numero, basurero_id in enumerate(propuesta["orden"], 1):
         datos = por_id[basurero_id]
-        etiqueta_tipo = f" • {tipos[basurero_id]}" if basurero_id in tipos else ""
+        etiqueta_tipo = f" · {tipos[basurero_id]}" if basurero_id in tipos else ""
         ubicacion = (
             f"{datos['lat']:.5f}, {datos['lon']:.5f}"
             if _tiene_coordenadas(datos)
