@@ -302,8 +302,8 @@ def _desvio_max() -> float:
 
 
 # ---- modelo ----
-def _consultar_modelo(paradas: list[dict], tipos: dict, km, fuera) -> str:
-    """Resumen validado de la ruta ya calculada, o _SinIA."""
+def _configuracion_llm() -> tuple[str, str, str]:
+    """Lee y valida la configuración mínima del modelo desde entorno."""
     clave = os.getenv("LLM_API_KEY", "").strip()
     url = os.getenv("LLM_BASE_URL", "").strip().rstrip("/")
     modelo = os.getenv("LLM_MODEL", "").strip()
@@ -311,18 +311,35 @@ def _consultar_modelo(paradas: list[dict], tipos: dict, km, fuera) -> str:
         raise _SinIA("falta LLM_API_KEY")
     if not url or not modelo:
         raise _SinIA("falta LLM_BASE_URL o LLM_MODEL")
+    return clave, url, modelo
+
+
+def _armar_datos_para_modelo(paradas: list[dict], tipos: dict, km, fuera) -> dict:
+    """Prepara el JSON que se envía al modelo (solo datos necesarios)."""
     datos = {"paradas": [], "distancia_total_km": km, "amarillos_fuera": fuera}
-    for b in paradas:
-        horas = _horas_hasta_lleno(b)
+    for basurero in paradas:
+        horas = _horas_hasta_lleno(basurero)
         datos["paradas"].append({
-            "id": b["id"], "tipo": tipos[b["id"]], "nivel_pct": b["nivel_pct"],
-            "velocidad_pct_h": b.get("velocidad_pct_h"),
+            "id": basurero["id"],
+            "tipo": tipos[basurero["id"]],
+            "nivel_pct": basurero["nivel_pct"],
+            "velocidad_pct_h": basurero.get("velocidad_pct_h"),
             "horas_hasta_lleno": None if horas is None else round(horas, 1),
-            "lat": b.get("lat"), "lon": b.get("lon"),
-            "antiguedad_min": b.get("antiguedad_min"),
-            "sin_comunicacion": not _es_reciente(b)})
+            "lat": basurero.get("lat"),
+            "lon": basurero.get("lon"),
+            "antiguedad_min": basurero.get("antiguedad_min"),
+            "sin_comunicacion": not _es_reciente(basurero),
+        })
+    return datos
+
+
+def _consultar_modelo(paradas: list[dict], tipos: dict, km, fuera) -> str:
+    """Pide al modelo un resumen validado de la ruta ya calculada."""
+    clave, url, modelo = _configuracion_llm()
+    datos = _armar_datos_para_modelo(paradas, tipos, km, fuera)
+
     try:
-        r = requests.post(
+        respuesta = requests.post(
             f"{url}/chat/completions",
             headers={"Authorization": f"Bearer {clave}"},
             json={
@@ -334,17 +351,21 @@ def _consultar_modelo(paradas: list[dict], tipos: dict, km, fuera) -> str:
                     {"role": "user", "content": json.dumps(datos)},
                 ],
             },
-            timeout=_numero_env("LLM_TIMEOUT", TIMEOUT_POR_DEFECTO_S, False))
+            timeout=_numero_env("LLM_TIMEOUT", TIMEOUT_POR_DEFECTO_S, False),
+        )
     except requests.Timeout:
         raise _SinIA("timeout") from None
-    except requests.RequestException as e:
-        raise _SinIA(f"error de red ({type(e).__name__})") from None
-    if r.status_code == 429:
+    except requests.RequestException as exc:
+        raise _SinIA(f"error de red ({type(exc).__name__})") from None
+
+    if respuesta.status_code == 429:
         raise _SinIA("límite de uso del proveedor (HTTP 429)")
-    if r.status_code != 200:
-        raise _SinIA(f"HTTP {r.status_code}")
-    orden = [b["id"] for b in paradas]
-    return _validar(r, orden, set(orden) | {f["id"] for f in fuera})
+    if respuesta.status_code != 200:
+        raise _SinIA(f"HTTP {respuesta.status_code}")
+
+    orden = [basurero["id"] for basurero in paradas]
+    ids_conocidos = set(orden) | {item["id"] for item in fuera}
+    return _validar(respuesta, orden, ids_conocidos)
 
 
 def _validar(r, orden: list[int], conocidos: set[int]) -> str:
