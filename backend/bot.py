@@ -75,22 +75,29 @@ def _nivel(d: dict) -> str:
 
 
 def _lineas_ruta(propuesta: dict, por_id: dict) -> list[str]:
-    """Paradas numeradas y distancia total."""
+    """Construye las líneas de texto con las paradas en orden."""
     tipos = propuesta.get("tipos") or {}
-    lineas = []
-    for n, bid in enumerate(propuesta["orden"], 1):
-        d = por_id[bid]
-        tipo = f" · {tipos[bid]}" if bid in tipos else ""
-        ubicacion = (f"{d['lat']:.5f}, {d['lon']:.5f}" if _tiene_coordenadas(d)
-                     else "sin coordenadas")
-        lineas.append(f"{n}. {d['nombre']} (#{bid})\n"
-                      f"   Nivel: {_nivel(d)}{tipo}\n"
-                      f"   Ubicación: {ubicacion}")
-    km = propuesta.get("distancia_km")
-    if km is not None:
-        lineas += ["", f"Distancia total estimada: {km:.2f} km (en línea recta)"]
-    return lineas
+    lineas: list[str] = []
 
+    for numero, basurero_id in enumerate(propuesta["orden"], 1):
+        datos = por_id[basurero_id]
+        etiqueta_tipo = f" • {tipos[basurero_id]}" if basurero_id in tipos else ""
+        ubicacion = (
+            f"{datos['lat']:.5f}, {datos['lon']:.5f}"
+            if _tiene_coordenadas(datos)
+            else "sin coordenadas"
+        )
+        lineas.append(
+            f"{numero}. {datos['nombre']} (#{basurero_id})\n"
+            f"   Nivel: {_nivel(datos)}{etiqueta_tipo}\n"
+            f"   Ubicación: {ubicacion}"
+        )
+
+    distancia_km = propuesta.get("distancia_km")
+    if distancia_km is not None:
+        lineas.extend(["", f"Distancia total estimada: {distancia_km:.2f} km (en línea recta)"])
+
+    return lineas
 
 def _lineas_fuera(propuesta: dict, por_id: dict) -> list[str]:
     fuera = propuesta.get("fuera") or []
@@ -104,15 +111,21 @@ def _lineas_fuera(propuesta: dict, por_id: dict) -> list[str]:
 
 
 def _enlace_mapa(propuesta: dict, por_id: dict) -> str | None:
-    """Google Maps: entrada, paradas y salida. None si no hay entrada o salida."""
-    entrada, salida = propuesta.get("entrada"), propuesta.get("salida")
+    """Arma un enlace de Google Maps (entrada -> paradas -> salida)."""
+    entrada = propuesta.get("entrada")
+    salida = propuesta.get("salida")
     if not entrada or not salida:
         return None
-    paradas = [(d["lat"], d["lon"]) for d in (por_id[i] for i in propuesta["orden"])
-               if _tiene_coordenadas(d)]
-    return "https://www.google.com/maps/dir/" + "/".join(
-        f"{lat:.5f},{lon:.5f}" for lat, lon in [entrada, *paradas, salida])
 
+    coordenadas_paradas = [
+        (datos["lat"], datos["lon"])
+        for datos in (por_id[basurero_id] for basurero_id in propuesta["orden"])
+        if _tiene_coordenadas(datos)
+    ]
+    puntos = [entrada, *coordenadas_paradas, salida]
+    return "https://www.google.com/maps/dir/" + "/".join(
+        f"{lat:.5f},{lon:.5f}" for lat, lon in puntos
+    )
 
 class Bot:
     def __init__(self, tg, db, motor, esperas=(5, 10, 20, 30)):
