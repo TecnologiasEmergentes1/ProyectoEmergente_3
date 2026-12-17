@@ -1,5 +1,20 @@
-"""Publica lecturas falsas de los basureros de ejemplo por MQTT.
-Ejecutar desde la raíz del repo:  python -m simulador.simulador [opciones]"""
+"""Simulador de basureros (respaldo para demos sin hardware).
+
+Publica lecturas MQTT periódicas para los basureros de ejemplo.
+
+Modos disponibles:
+- ciclo: sube hasta llenarse y luego se vacía (por defecto)
+- fijo: mantiene un nivel constante
+- aleatorio: varía el nivel al azar
+
+Opciones útiles:
+- --invalido: cada 5 mensajes envía uno mal formado (prueba validación)
+- --falla: deja de publicar (prueba alerta por silencio)
+- --vaciar: fuerza un vaciado en la próxima lectura
+
+Ejecutar desde la raíz del repo:
+    python -m simulador.simulador
+"""
 import argparse
 import json
 import os
