@@ -151,11 +151,16 @@ class BaseDatos:
         return bool(self._ejecutar(
             "SELECT 1 FROM lecturas WHERE basurero_id=? AND ts=?", (bid, ts)))
 
-    def guardar_lectura(self, bid, nivel_pct, distancia_cm, bateria_v, ts):
-        self._ejecutar(
-            "INSERT INTO lecturas(basurero_id, nivel_pct, distancia_cm,"
-            " bateria_v, ts) VALUES (?,?,?,?,?)",
-            (bid, nivel_pct, distancia_cm, bateria_v, ts), commit=True)
+    def guardar_lectura(self, bid, nivel_pct, distancia_cm, bateria_v, ts) -> bool:
+        """False si ya había una lectura de ese basurero con ese ts (no se guarda)."""
+        with self._lock:
+            insertadas = self._con.execute(
+                "INSERT INTO lecturas(basurero_id, nivel_pct, distancia_cm,"
+                " bateria_v, ts) VALUES (?,?,?,?,?)"
+                " ON CONFLICT(basurero_id, ts) DO NOTHING",
+                (bid, nivel_pct, distancia_cm, bateria_v, ts)).rowcount
+            self._con.commit()
+            return insertadas == 1
 
     def ultimo_nivel(self, bid: int) -> float | None:
         f = self._ejecutar(

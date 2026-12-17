@@ -160,6 +160,23 @@ def test_duplicados_no_cuentan_como_falla(db, motor, notif):
     assert notif.enviados == []
 
 
+@pytest.mark.parametrize("carrera", [False, True], ids=["secuencial", "carrera"])
+def test_misma_lectura_dos_veces_se_guarda_una(db, motor, monkeypatch, caplog, carrera):
+    if carrera:
+        # La otra copia se inserta después de nuestro SELECT: salta la restricción UNIQUE.
+        monkeypatch.setattr(db, "existe_lectura", lambda bid, ts: False)
+    procesadas = []
+    monkeypatch.setattr(motor, "procesar_lectura", lambda b, l: procesadas.append(l))
+    caplog.set_level("INFO", logger="main")
+    t = "ciudadlimpia/basurero/1/nivel"
+    assert procesar_mensaje(t, _payload(), db, motor) == "ok"
+    assert procesar_mensaje(t, _payload(), db, motor) == "duplicado"
+    assert db.contar("lecturas") == 1
+    assert len(procesadas) == 1  # la duplicada no llega a alertas ni vaciados
+    assert caplog.record_tuples == [
+        ("main", 20, "Descartado: lectura duplicada (1, 2026-11-28T12:00:00Z)")]
+
+
 # ---- Telegram (sesión HTTP simulada, sin red) ----
 class SesionFalsa:
     def __init__(self, fallar=False):

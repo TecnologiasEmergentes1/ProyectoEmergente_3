@@ -38,8 +38,11 @@ def procesar_mensaje(topico: str, payload: bytes, db: BaseDatos,
         log.warning("Basurero %s lectura inválida: %s", bid, e)
         motor.lectura_invalida(basurero)
         return "invalido"
-    db.guardar_lectura(bid, lectura.nivel_pct, lectura.distancia_cm,
-                       lectura.bateria_v, lectura.ts)
+    if not db.guardar_lectura(bid, lectura.nivel_pct, lectura.distancia_cm,
+                              lectura.bateria_v, lectura.ts):
+        # Otra copia se guardó entre la validación y este insert.
+        log.info("Descartado: lectura duplicada (%s, %s)", bid, lectura.ts)
+        return "duplicado"
     motor.procesar_lectura(basurero, lectura)
     return "ok"
 
