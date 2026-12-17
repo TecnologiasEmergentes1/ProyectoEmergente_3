@@ -8,6 +8,8 @@ from backend.validacion import Lectura
 
 
 class RelojFalso:
+    """Reloj controlable para pruebas (evita depender de la hora real)."""
+
     def __init__(self):
         self.t = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
 
@@ -15,10 +17,13 @@ class RelojFalso:
         return self.t
 
     def avanzar(self, **kw):
+        """Avanza el tiempo actual. Ej: avanzar(minutes=5)."""
         self.t += timedelta(**kw)
 
 
 class NotificadorFalso:
+    """Doble de prueba: captura avisos/alertas en memoria."""
+
     def __init__(self):
         self.enviados = []
         self.avisos = []
@@ -30,7 +35,8 @@ class NotificadorFalso:
         self.enviados.append((basurero.id, tipo, nivel_pct))
 
     def tipos(self):
-        return [t for _, t, _ in self.enviados]
+        """Devuelve solo los tipos de alerta enviados, en orden."""
+        return [tipo for _, tipo, _ in self.enviados]
 
 
 @pytest.fixture(autouse=True)
