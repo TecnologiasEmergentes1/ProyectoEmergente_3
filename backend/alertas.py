@@ -96,7 +96,7 @@ class MotorAlertas:
             self._est[b.id] = _Estado(nivel_previo=db.ultimo_nivel(b.id),
                                       ultimo_reporte=arranque)
 
-    def _st(self, bid: int) -> _Estado:
+    def _estado_interno(self, bid: int) -> _Estado:
         if bid not in self._est:
             self._est[bid] = _Estado(nivel_previo=self.db.ultimo_nivel(bid),
                                      ultimo_reporte=self.reloj())
@@ -158,11 +158,15 @@ class MotorAlertas:
 
     # ---- lecturas válidas ----
     def procesar_lectura(self, basurero, lectura) -> list[str]:
-        """Procesa una lectura ya validada y guardada. Devuelve tipos emitidos."""
+        """Procesa una lectura ya validada y guardada.
+
+        Actualiza estado interno, detecta vaciados y emite alertas de nivel.
+        Devuelve la lista de tipos de alerta emitidos en esta lectura.
+        """
         emitidas: list[str] = []
         with self._bloqueo():
             ahora = self.reloj()
-            st = self._st(basurero.id)
+            st = self._estado_interno(basurero.id)
             st.ultimo_reporte = ahora
             st.sin_com_avisado = False
             st.invalidas = 0
@@ -292,7 +296,7 @@ class MotorAlertas:
         """CONFIRMADO, YA_REGISTRADO o SIN_FALLA. Se pone nivel_previo en None
         para que la siguiente lectura (ya vacío) no cuente como otro vaciado."""
         with self._lock:
-            st = self._st(basurero.id)
+            st = self._estado_interno(basurero.id)
             if not st.falla_avisada:
                 return SIN_FALLA
             if self._registrar_vaciado(basurero.id, self.reloj(), "manual",
@@ -332,7 +336,7 @@ class MotorAlertas:
     def lectura_invalida(self, basurero) -> list[str]:
         """Cuenta una lectura inválida; a la 3ª seguida, alerta técnica (una vez)."""
         with self._bloqueo():
-            st = self._st(basurero.id)
+            st = self._estado_interno(basurero.id)
             st.invalidas += 1
             if st.invalidas >= self.fallas_max and not st.falla_avisada:
                 st.falla_avisada = True
@@ -346,7 +350,7 @@ class MotorAlertas:
         with self._bloqueo():
             ahora = self.reloj()
             for b in self.db.listar_basureros():
-                st = self._st(b.id)
+                st = self._estado_interno(b.id)
                 if (not st.sin_com_avisado
                         and ahora - st.ultimo_reporte >= self.limite_silencio):
                     st.sin_com_avisado = True
