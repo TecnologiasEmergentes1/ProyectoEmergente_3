@@ -69,7 +69,8 @@ def formatear_mensaje(basurero, tipo: str, nivel_pct: float | None, ts: str) -> 
     return "\n".join(lineas)
 
 
-_BOTONES = {
+# Botones disponibles según el tipo de alerta
+_BOTONES_POR_TIPO = {
     "amarillo": ("🚛 Enviar a recolectar", ACCION_ENVIAR),
     "rojo": ("🚛 Enviar a recolectar", ACCION_ENVIAR),
     "sensor_falla": ("Confirmar vaciado manual", ACCION_MANUAL),
@@ -77,11 +78,17 @@ _BOTONES = {
 
 
 def teclado(tipo: str, basurero_id: int) -> dict | None:
-    if tipo not in _BOTONES:
+    """Devuelve el teclado inline para una alerta, o None si no aplica."""
+    configuracion = _BOTONES_POR_TIPO.get(tipo)
+    if configuracion is None:
         return None
-    texto, accion = _BOTONES[tipo]
-    return {"inline_keyboard": [[{
-        "text": texto, "callback_data": f"{accion}:{basurero_id}"}]]}
+    texto, accion = configuracion
+    return {
+        "inline_keyboard": [[{
+            "text": texto,
+            "callback_data": f"{accion}:{basurero_id}",
+        }]]
+    }
 
 
 def _retry_after(respuesta) -> float:
