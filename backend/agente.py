@@ -182,27 +182,48 @@ def _planificar(recientes: list[dict], entrada, salida):
 
 
 def calcular_prioridad(basurero: dict) -> tuple:
-    """Prioridad de un basurero (mayor = atender primero).
+    """Calcula una prioridad numérica (mayor = atender primero).
 
-    Considera nivel, tiempo en rojo y batería (batería baja suma urgencia
-    porque el sensor podría dejar de reportar).
+    Criterios (en orden de importancia):
+    1) nivel_pct más alto
+    2) más minutos en rojo
+    3) batería más baja (puede dejar de reportar)
+
+    Devuelve una tupla para poder comparar/ordenar directamente.
     """
     nivel = basurero.get("nivel_pct") or 0
     minutos_en_rojo = basurero.get("minutos_en_rojo") or 0
-    bateria = basurero.get("bateria_v")
-    bono_bateria = 0.0 if bateria is None else max(0.0, 3.6 - float(bateria)) * 10
+    bateria_v = basurero.get("bateria_v")
+
+    # Bono pequeño por batería baja: 3.6V se toma como referencia saludable.
+    bono_bateria = 0.0 if bateria_v is None else max(0.0, 3.6 - float(bateria_v)) * 10
     return (nivel, minutos_en_rojo, bono_bateria)
 
 
 def _orden_simple(basureros: list[dict]) -> list[dict]:
-    """Amarillos y rojos sin pendiente, por nivel descendente; a igual nivel,
-    primero el que lleva más minutos en rojo y luego por batería baja."""
-    elegidos = [
-        b for b in basureros
-        if not b["pendiente"] and b["nivel_pct"] is not None
-        and estados.estado_de(b["nivel_pct"]) != estados.VERDE]
-    elegidos.sort(key=lambda b: (-calcular_prioridad(b)[0], -calcular_prioridad(b)[1], -calcular_prioridad(b)[2], b["id"]))
-    return elegidos
+    """Selecciona candidatos (amarillo/rojo, sin pendiente, con lectura) y los ordena.
+
+    Orden: mayor prioridad primero; a empate completo, id ascendente para estabilidad.
+    """
+    candidatos = []
+    for basurero in basureros:
+        sin_pendiente = not basurero["pendiente"]
+        tiene_nivel = basurero["nivel_pct"] is not None
+        if not sin_pendiente or not tiene_nivel:
+            continue
+        if estados.estado_de(basurero["nivel_pct"]) == estados.VERDE:
+            continue
+        candidatos.append(basurero)
+
+    candidatos.sort(
+        key=lambda b: (
+            -calcular_prioridad(b)[0],
+            -calcular_prioridad(b)[1],
+            -calcular_prioridad(b)[2],
+            b["id"],
+        )
+    )
+    return candidatos
 
 
 def _horas_hasta_lleno(b: dict) -> float | None:
