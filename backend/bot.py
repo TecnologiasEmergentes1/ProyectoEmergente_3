@@ -33,8 +33,12 @@ COMANDOS = [
 
 
 def _duracion(segundos: float) -> str:
-    horas, minutos = divmod(int(segundos // 60), 60)
-    return f"{horas} h {minutos} min" if horas else f"{minutos} min"
+    """Formatea una duración en minutos/horas para mensajes al usuario."""
+    total_minutos = int(segundos // 60)
+    horas, minutos = divmod(total_minutos, 60)
+    if horas:
+        return f"{horas} h {minutos} min"
+    return f"{minutos} min"
 
 
 def _fecha(ts: str) -> datetime:
@@ -190,23 +194,32 @@ class Bot:
         if not self.tg.autorizado(chat_id):
             self._rechazar(chat_id)
             return
+
         texto = (msg.get("text") or "").strip()
         if not texto.startswith("/"):
             return
+
         comando, *args = texto.split()
         comando = comando.split("@")[0].lower()  # "/estado@MiBot" -> "/estado"
+
+        # Comandos con lógica especial
         if comando == "/ruta":
             self._proponer_ruta(chat_id)
             return
         if comando == "/cancelar":
             self._cancelar(chat_id, args, msg)
             return
-        respuestas = {
-            "/estado": self.texto_estado, "/criticos": self.texto_criticos,
-            "/pendientes": self.texto_pendientes, "/ayuda": self.texto_ayuda,
-            "/start": self.texto_ayuda}
-        if comando in respuestas:
-            self.tg.enviar_texto(chat_id, respuestas[comando]())
+
+        respuestas_por_comando = {
+            "/estado": self.texto_estado,
+            "/criticos": self.texto_criticos,
+            "/pendientes": self.texto_pendientes,
+            "/ayuda": self.texto_ayuda,
+            "/start": self.texto_ayuda,
+        }
+        accion = respuestas_por_comando.get(comando)
+        if accion is not None:
+            self.tg.enviar_texto(chat_id, accion())
 
     def _cancelar(self, chat_id, args: list[str], msg: dict) -> None:
         try:
