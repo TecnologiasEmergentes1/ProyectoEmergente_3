@@ -1,7 +1,12 @@
 """Cliente de la Bot API de Telegram (requests directo).
-Nunca lanza excepciones hacia afuera: si falla, registra el error y sigue.
-Con una ColaSalida, los mensajes y ediciones se encolan en vez de enviarse en el
-hilo que llama."""
+
+Responsabilidades:
+- formatear mensajes de alerta/orden
+- enviar mensajes y callbacks a Telegram
+- encapsular errores de red/API (nunca propaga excepciones al resto del sistema)
+
+Con una `ColaSalida`, los envíos se encolan para no bloquear hilos críticos.
+"""
 import json
 import logging
 from datetime import datetime, timedelta, timezone
@@ -94,7 +99,8 @@ def teclado_ruta(ruta_id: int) -> dict:
 
 
 def _parsear_chats(valor: str) -> list[str]:
-    return [c.strip() for c in (valor or "").split(",") if c.strip()]
+    """Convierte una lista separada por comas en ids de chat limpios."""
+    return [chat_id.strip() for chat_id in (valor or "").split(",") if chat_id.strip()]
 
 
 class Telegram:
